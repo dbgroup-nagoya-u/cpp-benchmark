@@ -15,6 +15,9 @@
  */
 
 // C++ standard libraries
+#include <cstdlib>
+#include <exception>
+#include <iostream>
 #include <shared_mutex>
 
 // external C++ libraries
@@ -35,16 +38,25 @@ main(  //
   using Benchmarker = ::dbgroup::benchmark::Benchmarker<Target, OperationEngine>;
   using Builder = typename Benchmarker::Builder;
 
-  Target target{};
-  OperationEngine op_engine{};
-  Builder builder{target, "std::shared_mutex", op_engine};
-  // builder.SetThreadNum(...);
-  // builder.SetTargetLatency(...);
-  // builder.SetTimeOut(...);
-  // builder.SetRandomSeed(...);
-  // builder.OutputAsCSV(...);
-  auto&& bench = builder.Build();
-  bench->Run();
+  try {
+    Target target{};
+    OperationEngine op_engine{};
+    // keep the builder mutable to configure it with the setters below
+    Builder builder{target, "std::shared_mutex", op_engine};  // NOLINT(misc-const-correctness)
+    // builder.SetThreadNum(...);
+    // builder.SetTargetLatency(...);
+    // builder.SetTimeOut(...);
+    // builder.SetRandomSeed(...);
+    // builder.OutputAsCSV(...);
+    const auto bench = builder.Build();
+    bench->Run();
+  } catch (const std::exception& e) {
+    std::cerr << "Benchmark failed: " << e.what() << "\n";
+    return EXIT_FAILURE;
+  } catch (...) {
+    std::cerr << "Benchmark failed due to an unknown exception.\n";
+    return EXIT_FAILURE;
+  }
 
-  return 0;
+  return EXIT_SUCCESS;
 }

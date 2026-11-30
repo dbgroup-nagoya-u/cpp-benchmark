@@ -23,6 +23,7 @@
 #include <clocale>
 #include <cstddef>
 #include <cstdio>
+#include <exception>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -128,8 +129,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetThreadNum(                 //
-        const size_t thread_num)  //
+    SetThreadNum(                          //
+        const size_t thread_num) noexcept  //
         -> Builder&
     {
       thread_num_ = thread_num;
@@ -141,8 +142,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetTargetLatency(                        //
-        std::vector<double> target_latency)  //
+    SetTargetLatency(                                 //
+        std::vector<double> target_latency) noexcept  //
         -> Builder&
     {
       target_latency_ = std::move(target_latency);
@@ -154,8 +155,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetTimeOut(                       //
-        const size_t timeout_in_sec)  //
+    SetTimeOut(                                //
+        const size_t timeout_in_sec) noexcept  //
         -> Builder&
     {
       timeout_in_sec_ = timeout_in_sec;
@@ -167,8 +168,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetRandomSeed(               //
-        const size_t rand_seed)  //
+    SetRandomSeed(                        //
+        const size_t rand_seed) noexcept  //
         -> Builder&
     {
       rand_seed_ = rand_seed;
@@ -179,7 +180,7 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    OutputAsCSV()  //
+    OutputAsCSV() noexcept  //
         -> Builder&
     {
       output_as_csv_ = true;
@@ -239,6 +240,9 @@ class Benchmarker
   /**
    * @brief Run benchmark and output results to stdout.
    *
+   * @throws Any exception thrown in worker threads or the target's pre/post
+   * processing. If several exceptions occur, the first one detected is
+   * rethrown after all the worker threads have been joined.
    */
   void
   Run()
@@ -252,6 +256,14 @@ class Benchmarker
     ready_for_benchmarking_.store(false, kRelaxed);
     worker_cnt_.store(0, kRelaxed);
 
+    std::exception_ptr err{};
+    auto keep_first_error = [&]() {
+      if (!err) {
+        err = std::current_exception();
+      }
+      is_running_.store(false, kRelaxed);  // interrupt the other workers
+    };
+
     std::vector<std::future<StopWatches>> result_futures{};
     result_futures.reserve(thread_num_);
     std::vector<std::thread> workers{};
@@ -259,12 +271,17 @@ class Benchmarker
 
     // create workers in each thread
     std::mt19937_64 rand{rand_seed_};
-    for (size_t thd_id = 0; thd_id < thread_num_; ++thd_id) {
-      std::promise<StopWatches> res_p{};
-      result_futures.emplace_back(res_p.get_future());
-      workers.emplace_back(&Benchmarker::RunWorker, this, std::move(res_p), thd_id, rand());
+    try {
+      for (size_t thd_id = 0; thd_id < thread_num_; ++thd_id) {
+        std::promise<StopWatches> res_p{};
+        auto future = res_p.get_future();
+        workers.emplace_back(&Benchmarker::RunWorker, this, std::move(res_p), thd_id, rand());
+        result_futures.emplace_back(std::move(future));
+      }
+    } catch (...) {
+      keep_first_error();  // e.g., failed to create a thread
     }
-    while (worker_cnt_.load(kAcquire) < thread_num_) {
+    while (worker_cnt_.load(kAcquire) < workers.size()) {
       // wait for all workers to be created
       std::this_thread::yield();
     }
@@ -272,35 +289,58 @@ class Benchmarker
     /*------------------------------------------------------------------------*
      * Measuring throughput/latency
      *------------------------------------------------------------------------*/
-    target_.PreProcess();
+    auto preprocessed = false;
+    if (is_running_.load(kRelaxed)) {  // no worker has failed in preparation
+      try {
+        target_.PreProcess();
+        preprocessed = true;
+      } catch (...) {
+        keep_first_error();
+      }
+    }
 
     std::vector<StopWatches> results{};
     results.reserve(thread_num_);
 
     Log("...Run workers.");
     ready_for_benchmarking_.store(true, kRelease);
-    const auto& wake_up = std::chrono::steady_clock::now() + timeout_in_sec_;
+    const auto wake_up = std::chrono::steady_clock::now() + timeout_in_sec_;
 
-    for (auto&& future : result_futures) {
+    for (auto& future : result_futures) {
       const auto status = future.wait_until(wake_up);
       if (status != std::future_status::ready && is_running_.load(kRelaxed)) {
         Log("...Interrupting workers.");
         is_running_.store(false, kRelaxed);
       }
-      results.emplace_back(future.get());
+      try {
+        results.emplace_back(future.get());  // rethrow an exception in the worker
+      } catch (...) {
+        keep_first_error();
+      }
     }
 
-    target_.PostProcess();
+    if (preprocessed) {
+      try {
+        target_.PostProcess();
+      } catch (...) {
+        keep_first_error();
+      }
+    }
     ready_for_benchmarking_.store(false, kRelease);
-    for (auto&& t : workers) {
+    for (auto& t : workers) {
       t.join();
     }
+    if (err) {
+      Log("...Abort running due to an exception.");
+      std::rethrow_exception(err);
+    }
+
     /*------------------------------------------------------------------------*
      * Output benchmark results
      *------------------------------------------------------------------------*/
     Log("...Finish running.");
 
-    auto&& stop_watches = results[0];
+    auto& stop_watches = results[0];
     for (size_t thd_id = 1; thd_id < thread_num_; ++thd_id) {
       for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
         stop_watches[op_id] += results[thd_id][op_id];
@@ -384,6 +424,8 @@ class Benchmarker
    * @param result_p A promise of a worker pointer that holds benchmarking results.
    * @param thread_id A unique thread ID.
    * @param rand_seed A random seed.
+   * @note If this worker throws an exception, it is stored in `result_p` and
+   * interrupts the other workers.
    */
   void
   RunWorker(  //
@@ -391,15 +433,25 @@ class Benchmarker
       const size_t thread_id,
       const size_t rand_seed)
   {
-    Worker worker{target_, op_engine_, is_running_, thread_id, rand_seed};
-    worker_cnt_.fetch_add(1, kRelease);
-    while (!ready_for_benchmarking_.load(kAcquire)) {
-      // the preparation has finished, so wait other workers
-      CPP_UTILITY_SPINLOCK_HINT
-    }
+    auto is_counted = false;
+    try {
+      Worker worker{target_, op_engine_, is_running_, thread_id, rand_seed};
+      worker_cnt_.fetch_add(1, kRelease);
+      is_counted = true;
+      while (!ready_for_benchmarking_.load(kAcquire)) {
+        // the preparation has finished, so wait other workers
+        CPP_UTILITY_SPINLOCK_HINT
+      }
 
-    worker.Measure();
-    result_p.set_value(worker.GetMeasurements());
+      worker.Measure();
+      result_p.set_value(worker.GetMeasurements());
+    } catch (...) {
+      is_running_.store(false, kRelaxed);  // interrupt the other workers
+      if (!is_counted) {
+        worker_cnt_.fetch_add(1, kRelease);  // release the main thread
+      }
+      result_p.set_exception(std::current_exception());
+    }
 
     while (ready_for_benchmarking_.load(kAcquire)) {
       // the measurement has finished, so wait the main thread

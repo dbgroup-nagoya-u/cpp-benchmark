@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef CPP_UTILITY_DBGROUP_BENCHMARK_UTILITY_HPP_
-#define CPP_UTILITY_DBGROUP_BENCHMARK_UTILITY_HPP_
+#ifndef DBGROUP_BENCHMARK_UTILITY_HPP_
+#define DBGROUP_BENCHMARK_UTILITY_HPP_
 
 // C++ standard libraries
 #include <concepts>
@@ -111,7 +111,7 @@ concept TargetClass = requires(T& x, typename T::OPType type, typename T::Operat
 template <class T>
 [[gnu::always_inline]] inline void
 DoNotOptimize(  //
-    T& value)
+    T& value) noexcept
 {
   if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= sizeof(T*)) {
 #if defined(__clang__)
@@ -136,11 +136,11 @@ DoNotOptimize(  //
 template <class T>
 [[gnu::always_inline]] inline void
 DoNotOptimize(  //
-    const T& value)
+    const T& value) noexcept
 {
   asm volatile("" : : "r,m"(value) : "memory");  // NOLINT
 }
 
 }  // namespace dbgroup::benchmark
 
-#endif  // CPP_UTILITY_DBGROUP_BENCHMARK_UTILITY_HPP_
+#endif  // DBGROUP_BENCHMARK_UTILITY_HPP_

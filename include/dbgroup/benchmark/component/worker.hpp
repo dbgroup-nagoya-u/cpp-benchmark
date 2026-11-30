@@ -73,9 +73,9 @@ class Worker
   }
 
   // forbid copying/moving
-  Worker(Worker&&) noexcept = delete;
+  Worker(Worker&&) = delete;
   Worker(const Worker&) = delete;
-  auto operator=(Worker&&) noexcept -> Worker& = delete;
+  auto operator=(Worker&&) -> Worker& = delete;
   auto operator=(const Worker& obj) -> Worker& = delete;
 
   /*##########################################################################*
