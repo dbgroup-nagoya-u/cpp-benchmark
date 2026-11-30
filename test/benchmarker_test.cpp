@@ -338,7 +338,7 @@ class BenchmarkerExceptionFixture : public ::testing::TestWithParam<size_t>
     builder.SetRandomSeed(kRandomSeed);
     builder.OutputAsCSV();  // suppress logs
 
-    auto&& benchmarker = builder.Build();
+    const auto benchmarker = builder.Build();
     std::string msg{};
     try {
       benchmarker->Run();

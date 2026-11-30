@@ -46,14 +46,14 @@ Target<std::shared_mutex>::Execute(  //
   auto& page = pages_[pos];
 
   if (type == OPType::kRead) {
-    [[maybe_unused]] const std::shared_lock guard{page.lock};
+    const std::shared_lock guard{page.lock};
     size_t sum = 0;
     for (size_t i = 0; i < kElementNum; ++i) {
       sum += page.values[i];
     }
     ::dbgroup::benchmark::DoNotOptimize(sum);
   } else {  // kWrite
-    [[maybe_unused]] const std::lock_guard guard{page.lock};
+    const std::lock_guard guard{page.lock};
     for (size_t i = 0; i < kElementNum; ++i) {
       ++(page.values[i]);
     }
@@ -72,14 +72,14 @@ Target<BackOffLock>::Execute(  //
   auto& page = pages_[pos];
 
   if (type == OPType::kRead) {
-    [[maybe_unused]] const auto& guard = page.lock.LockS();
+    const auto guard = page.lock.LockS();
     size_t sum = 0;
     for (size_t i = 0; i < kElementNum; ++i) {
       sum += page.values[i];
     }
     ::dbgroup::benchmark::DoNotOptimize(sum);
   } else {  // kWrite
-    [[maybe_unused]] const auto& guard = page.lock.LockX();
+    const auto guard = page.lock.LockX();
     for (size_t i = 0; i < kElementNum; ++i) {
       ++(page.values[i]);
     }
@@ -98,14 +98,14 @@ Target<MCSLock>::Execute(  //
   auto& page = pages_[pos];
 
   if (type == OPType::kRead) {
-    [[maybe_unused]] const auto& guard = page.lock.LockS();
+    const auto guard = page.lock.LockS();
     size_t sum = 0;
     for (size_t i = 0; i < kElementNum; ++i) {
       sum += page.values[i];
     }
     ::dbgroup::benchmark::DoNotOptimize(sum);
   } else {  // kWrite
-    [[maybe_unused]] const auto& guard = page.lock.LockX();
+    const auto guard = page.lock.LockX();
     for (size_t i = 0; i < kElementNum; ++i) {
       ++(page.values[i]);
     }
@@ -124,7 +124,7 @@ Target<OptimisticLock>::Execute(  //
   auto& page = pages_[pos];
 
   if (type == OPType::kRead) {
-    auto&& guard = page.lock.GetVersion();
+    auto guard = page.lock.GetVersion();
     do {
       size_t sum = 0;
       for (size_t i = 0; i < kElementNum; ++i) {
@@ -134,7 +134,7 @@ Target<OptimisticLock>::Execute(  //
       ::dbgroup::benchmark::DoNotOptimize(sum);
     } while (!guard.VerifyVersion());
   } else {  // kWrite
-    [[maybe_unused]] const auto& guard = page.lock.LockX();
+    const auto guard = page.lock.LockX();
     for (size_t i = 0; i < kElementNum; ++i) {
       const std::atomic_ref<uint64_t> ref{page.values[i]};
       ref.store(ref.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);

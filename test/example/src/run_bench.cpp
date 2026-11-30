@@ -43,7 +43,7 @@ main(  //
   // builder.SetTimeOut(...);
   // builder.SetRandomSeed(...);
   // builder.OutputAsCSV(...);
-  auto&& bench = builder.Build();
+  const auto bench = builder.Build();
   bench->Run();
 
   return 0;

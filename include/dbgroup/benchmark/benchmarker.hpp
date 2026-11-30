@@ -304,9 +304,9 @@ class Benchmarker
 
     Log("...Run workers.");
     ready_for_benchmarking_.store(true, kRelease);
-    const auto& wake_up = std::chrono::steady_clock::now() + timeout_in_sec_;
+    const auto wake_up = std::chrono::steady_clock::now() + timeout_in_sec_;
 
-    for (auto&& future : result_futures) {
+    for (auto& future : result_futures) {
       const auto status = future.wait_until(wake_up);
       if (status != std::future_status::ready && is_running_.load(kRelaxed)) {
         Log("...Interrupting workers.");
@@ -327,7 +327,7 @@ class Benchmarker
       }
     }
     ready_for_benchmarking_.store(false, kRelease);
-    for (auto&& t : workers) {
+    for (auto& t : workers) {
       t.join();
     }
     if (err) {
@@ -340,7 +340,7 @@ class Benchmarker
      *------------------------------------------------------------------------*/
     Log("...Finish running.");
 
-    auto&& stop_watches = results[0];
+    auto& stop_watches = results[0];
     for (size_t thd_id = 1; thd_id < thread_num_; ++thd_id) {
       for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
         stop_watches[op_id] += results[thd_id][op_id];
