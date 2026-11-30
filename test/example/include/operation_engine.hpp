@@ -56,7 +56,7 @@ class OperationEngine
    *
    * @note Our benchmark template requires this type.
    */
-  enum OPType {
+  enum OPType : uint8_t {
     kRead = 0,
     kWrite,
     kTotalNum,  /// @note This element is mandatory.
