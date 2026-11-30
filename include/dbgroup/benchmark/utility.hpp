@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-#ifndef CPP_UTILITY_DBGROUP_BENCHMARK_UTILITY_HPP_
-#define CPP_UTILITY_DBGROUP_BENCHMARK_UTILITY_HPP_
+#ifndef DBGROUP_BENCHMARK_UTILITY_HPP_
+#define DBGROUP_BENCHMARK_UTILITY_HPP_
 
 // C++ standard libraries
 #include <concepts>
@@ -143,4 +143,4 @@ DoNotOptimize(  //
 
 }  // namespace dbgroup::benchmark
 
-#endif  // CPP_UTILITY_DBGROUP_BENCHMARK_UTILITY_HPP_
+#endif  // DBGROUP_BENCHMARK_UTILITY_HPP_
