@@ -171,7 +171,7 @@ class FaultyTarget
    * @param fault_point A position where this target throws an exception.
    */
   explicit FaultyTarget(  //
-      const FaultPoint fault_point)
+      const FaultPoint fault_point) noexcept
       : fault_point_{fault_point}
   {
   }
@@ -232,7 +232,7 @@ class FaultyTarget
   }
 
   void
-  TearDownForWorker()
+  TearDownForWorker() noexcept
   {
     tear_down_num_.fetch_add(1);
   }
@@ -243,7 +243,7 @@ class FaultyTarget
 
   [[nodiscard]]
   auto
-  GetSetUpNum() const  //
+  GetSetUpNum() const noexcept  //
       -> size_t
   {
     return set_up_num_.load();
@@ -251,7 +251,7 @@ class FaultyTarget
 
   [[nodiscard]]
   auto
-  GetTearDownNum() const  //
+  GetTearDownNum() const noexcept  //
       -> size_t
   {
     return tear_down_num_.load();
@@ -259,7 +259,7 @@ class FaultyTarget
 
   [[nodiscard]]
   auto
-  GetExecNum() const  //
+  GetExecNum() const noexcept  //
       -> size_t
   {
     return exec_num_.load();
@@ -267,7 +267,7 @@ class FaultyTarget
 
   [[nodiscard]]
   auto
-  GetPostProcessNum() const  //
+  GetPostProcessNum() const noexcept  //
       -> size_t
   {
     return post_process_num_.load();

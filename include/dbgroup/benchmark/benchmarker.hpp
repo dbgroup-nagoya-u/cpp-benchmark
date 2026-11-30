@@ -129,8 +129,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetThreadNum(                 //
-        const size_t thread_num)  //
+    SetThreadNum(                          //
+        const size_t thread_num) noexcept  //
         -> Builder&
     {
       thread_num_ = thread_num;
@@ -142,8 +142,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetTargetLatency(                        //
-        std::vector<double> target_latency)  //
+    SetTargetLatency(                                 //
+        std::vector<double> target_latency) noexcept  //
         -> Builder&
     {
       target_latency_ = std::move(target_latency);
@@ -155,8 +155,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetTimeOut(                       //
-        const size_t timeout_in_sec)  //
+    SetTimeOut(                                //
+        const size_t timeout_in_sec) noexcept  //
         -> Builder&
     {
       timeout_in_sec_ = timeout_in_sec;
@@ -168,8 +168,8 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    SetRandomSeed(               //
-        const size_t rand_seed)  //
+    SetRandomSeed(                        //
+        const size_t rand_seed) noexcept  //
         -> Builder&
     {
       rand_seed_ = rand_seed;
@@ -180,7 +180,7 @@ class Benchmarker
      * @return Oneself.
      */
     constexpr auto
-    OutputAsCSV()  //
+    OutputAsCSV() noexcept  //
         -> Builder&
     {
       output_as_csv_ = true;

@@ -112,8 +112,9 @@ class OperationEngine
      * @retval false otherwise.
      * @note Our benchmark template requires this operator.
      */
-    [[nodiscard]] constexpr explicit
-    operator bool() const
+    [[nodiscard]]
+    constexpr explicit
+    operator bool() const noexcept
     {
       return cnt_ < kMaxExecNum;
     }
@@ -123,8 +124,9 @@ class OperationEngine
      * @retval 2nd: Operation arguments.
      * @note Our benchmark template requires this operator.
      */
-    [[nodiscard]] constexpr auto
-    operator*() const  //
+    [[nodiscard]]
+    constexpr auto
+    operator*() const noexcept  //
         -> std::pair<OPType, uint32_t>
     {
       return {type_, pos_};
@@ -200,7 +202,8 @@ class OperationEngine
    * @return An iterator for generating operations.
    * @note Our benchmark template requires this function.
    */
-  [[nodiscard]] auto
+  [[nodiscard]]
+  auto
   GetOPIter(  // NOLINT
       [[maybe_unused]] const size_t thread_id,
       const size_t rand_seed) const  //

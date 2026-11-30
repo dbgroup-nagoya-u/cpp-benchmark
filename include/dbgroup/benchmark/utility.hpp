@@ -111,7 +111,7 @@ concept TargetClass = requires(T& x, typename T::OPType type, typename T::Operat
 template <class T>
 [[gnu::always_inline]] inline void
 DoNotOptimize(  //
-    T& value)
+    T& value) noexcept
 {
   if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= sizeof(T*)) {
 #if defined(__clang__)
@@ -136,7 +136,7 @@ DoNotOptimize(  //
 template <class T>
 [[gnu::always_inline]] inline void
 DoNotOptimize(  //
-    const T& value)
+    const T& value) noexcept
 {
   asm volatile("" : : "r,m"(value) : "memory");  // NOLINT
 }

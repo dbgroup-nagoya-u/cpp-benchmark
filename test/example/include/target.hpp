@@ -71,8 +71,8 @@ class Target
    *
    * @note Our benchmark template requires this function.
    */
-  constexpr void
-  SetUpForWorker() const
+  void
+  SetUpForWorker() const noexcept
   {
   }
 
@@ -81,8 +81,8 @@ class Target
    *
    * @note Our benchmark template requires this function.
    */
-  constexpr void
-  PreProcess() const
+  void
+  PreProcess() const noexcept
   {
   }
 
@@ -104,8 +104,8 @@ class Target
    *
    * @note Our benchmark template requires this function.
    */
-  constexpr void
-  PostProcess() const
+  void
+  PostProcess() const noexcept
   {
   }
 
@@ -114,8 +114,8 @@ class Target
    *
    * @note Our benchmark template requires this function.
    */
-  constexpr void
-  TearDownForWorker() const
+  void
+  TearDownForWorker() const noexcept
   {
   }
 
@@ -125,7 +125,7 @@ class Target
    */
   [[nodiscard]]
   auto
-  GetWriteNum() const  //
+  GetWriteNum() const noexcept  //
       -> size_t
   {
     size_t sum = 0;
@@ -142,7 +142,7 @@ class Target
    */
   [[nodiscard]]
   auto
-  IsConsistent() const  //
+  IsConsistent() const noexcept  //
       -> bool
   {
     for (const auto& page : pages_) {
