@@ -35,10 +35,13 @@ pipenv run cpp-benchmark-plot --help
 
 Each row of input CSV files (without headers) ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads).
 
-| `metric`     | `op`                                    | `stat`                     | `value`        |
-| ------------ | --------------------------------------- | -------------------------- | -------------- |
-| `Throughput` | an operation (e.g., `Read`) or `Total`  | `Avg`                      | ops/s          |
-| `Latency`    | an operation (e.g., `Read`) or `Total`  | a quantile (e.g., `0.99`)  | ns             |
+| `metric`     | `op`                                   | `stat`                        | `value` |
+| ------------ | -------------------------------------- | ----------------------------- | ------- |
+| `Throughput` | an operation (e.g., `Read`) or `Total` | `Avg`                         | ops/s   |
+| `Latency`    | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
+| others       | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
+
+Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
 
 Give names of the prepended columns by `--columns` (e.g., `--columns impl,thread,skew`) or a profile. `--columns` also accepts names of all the columns. Results without prepended columns are accepted as they are.
 

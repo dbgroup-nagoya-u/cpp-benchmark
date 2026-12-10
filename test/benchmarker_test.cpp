@@ -25,12 +25,14 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 // external libraries
 #include <gtest/gtest.h>
 
 // local sources
 #include "constants.hpp"
+#include "dbgroup/benchmark/utility.hpp"
 #include "operation_engine.hpp"
 #include "target.hpp"
 
@@ -407,6 +409,178 @@ TEST_P(BenchmarkerExceptionFixture, RunBenchWithFaultyPostProcessThrowsException
   EXPECT_EQ(target.GetSetUpNum(), GetParam());
   EXPECT_EQ(target.GetExecNum(), GetParam() * ::dbgroup::example::kMaxExecNum);
   EXPECT_EQ(target.GetPostProcessNum(), 1UL);
+}
+
+/*############################################################################*
+ * Fixture for testing additional metrics
+ *############################################################################*/
+
+class BenchmarkerMetricFixture : public ::testing::Test
+{
+  /*##########################################################################*
+   * Type aliases
+   *##########################################################################*/
+
+  using Target = ::dbgroup::example::Target<std::shared_mutex>;
+  using OperationEngine = ::dbgroup::example::OperationEngine;
+  using Benchmarker_t = Benchmarker<Target, OperationEngine>;
+
+ protected:
+  using Builder = typename Benchmarker_t::Builder;
+
+  /*##########################################################################*
+   * Constants
+   *##########################################################################*/
+
+  static constexpr size_t kRandomSeed = 0;
+
+  /// @brief An integer measurement for testing.
+  static constexpr uint64_t kUsed = 123'456'789;
+
+  /// @brief A floating-point measurement for testing.
+  static constexpr double kRecall = 0.95;
+
+  /*##########################################################################*
+   * Functions for verification
+   *##########################################################################*/
+
+  /**
+   * @param as_csv A flag for outputting results as CSV.
+   * @return A builder with additional metrics for testing.
+   */
+  [[nodiscard]]
+  auto
+  CreateBuilder(          //
+      const bool as_csv)  //
+      -> std::unique_ptr<Builder>
+  {
+    auto builder = std::make_unique<Builder>(target_, "Bench for testing metrics", op_engine_);
+    builder->SetRandomSeed(kRandomSeed);
+    if (as_csv) {
+      builder->OutputAsCSV();
+    }
+    builder->AddMetric("Memory", "byte", [this] {
+      ++call_num_;
+      return std::vector<Measurement>{{"Used", "Total", kUsed}, {"Allocated", "Total", 2 * kUsed}};
+    });
+    builder->AddMetric("Recall", "", [] {
+      return std::vector<Measurement>{{"Read", "Avg", kRecall}, {"Read", "Min", uint64_t{0}}};
+    });
+    builder->AddMetric("Empty", "", [] { return std::vector<Measurement>{}; });
+    return builder;
+  }
+
+  /**
+   * @param builder A builder of a benchmark.
+   * @return Outputs to stdout.
+   */
+  static auto
+  RunAndCapture(               //
+      const Builder& builder)  //
+      -> std::string
+  {
+    const auto benchmarker = builder.Build();
+    ::testing::internal::CaptureStdout();
+    try {
+      benchmarker->Run();
+    } catch (...) {
+      ::testing::internal::GetCapturedStdout();
+      throw;
+    }
+    return ::testing::internal::GetCapturedStdout();
+  }
+
+  /**
+   * @return The number of calls of a metric function.
+   */
+  [[nodiscard]]
+  auto
+  GetCallNum() const noexcept  //
+      -> size_t
+  {
+    return call_num_;
+  }
+
+  /**
+   * @throw std::runtime_error always.
+   */
+  [[noreturn]]
+  static auto
+  ThrowInMetric()  //
+      -> std::vector<Measurement>
+  {
+    throw std::runtime_error{"Metric failed."};
+  }
+
+ private:
+  /*##########################################################################*
+   * Internal member variables
+   *##########################################################################*/
+
+  /// @brief The number of calls of a metric function.
+  size_t call_num_{0};
+
+  Target target_{};
+
+  OperationEngine op_engine_{};
+};
+
+/*############################################################################*
+ * Unit test definitions for additional metrics
+ *############################################################################*/
+
+TEST_F(BenchmarkerMetricFixture, AdditionalMetricsAreOutputAfterLatencyInCSV)
+{
+  const auto& out = RunAndCapture(*CreateBuilder(true));
+
+  EXPECT_EQ(GetCallNum(), 1UL);
+  const auto latency = out.rfind("Latency,");
+  const auto used = out.find("Memory,Used,Total,123456789\n");
+  ASSERT_NE(latency, std::string::npos);
+  ASSERT_NE(used, std::string::npos);
+  EXPECT_LT(latency, used);
+  EXPECT_NE(out.find("Memory,Allocated,Total,246913578\n"), std::string::npos);
+  EXPECT_NE(out.find("Recall,Read,Avg,0.95\n"), std::string::npos);
+  EXPECT_NE(out.find("Recall,Read,Min,0\n"), std::string::npos);
+  EXPECT_EQ(out.find("Empty"), std::string::npos);
+}
+
+TEST_F(BenchmarkerMetricFixture, AdditionalMetricsAreOutputBeforeFinishInText)
+{
+  const auto& out = RunAndCapture(*CreateBuilder(false));
+
+  EXPECT_EQ(GetCallNum(), 1UL);
+  const auto latency = out.find("Percentile Latency [ns]:");
+  const auto memory = out.find("\nMemory [byte]:\n  Used      : ");
+  const auto recall = out.find("\nRecall:\n  Read (Avg): ");
+  const auto finish = out.find("*** FINISH ***");
+  ASSERT_NE(latency, std::string::npos);
+  ASSERT_NE(memory, std::string::npos);
+  ASSERT_NE(recall, std::string::npos);
+  ASSERT_NE(finish, std::string::npos);
+  EXPECT_LT(latency, memory);
+  EXPECT_LT(memory, recall);
+  EXPECT_LT(recall, finish);
+  EXPECT_NE(out.find("  Read (Min): "), std::string::npos);
+  EXPECT_EQ(out.find("Empty"), std::string::npos);
+}
+
+TEST_F(BenchmarkerMetricFixture, ExceptionInMetricIsRethrownWithoutOutputs)
+{
+  auto builder = CreateBuilder(true);
+  builder->AddMetric("Faulty", "", ThrowInMetric);
+
+  const auto benchmarker = builder->Build();
+  ::testing::internal::CaptureStdout();
+  EXPECT_THROW(benchmarker->Run(), std::runtime_error);
+  const auto& out = ::testing::internal::GetCapturedStdout();
+  EXPECT_TRUE(out.empty()) << out;
+}
+
+TEST_F(BenchmarkerMetricFixture, EmptyMetricFunctionIsRejected)
+{
+  auto builder = CreateBuilder(true);
+  EXPECT_THROW(builder->AddMetric("Empty", "", nullptr), std::invalid_argument);
 }
 
 }  // namespace dbgroup::benchmark::test

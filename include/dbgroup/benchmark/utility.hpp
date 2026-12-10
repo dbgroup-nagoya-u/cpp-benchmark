@@ -20,8 +20,13 @@
 // C++ standard libraries
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace dbgroup::benchmark
 {
@@ -88,6 +93,31 @@ concept TargetClass = requires(T& x, typename T::OPType type, typename T::Operat
   { x.PostProcess() };
   { x.TearDownForWorker() };
 };
+
+/*############################################################################*
+ * Additional metrics
+ *############################################################################*/
+
+/**
+ * @brief A measured value of an additional metric.
+ *
+ * Each measurement is output as a row of `metric,op,stat,value` in CSV format.
+ * Integers are output without decimals, and floating-point numbers are output
+ * with two decimals in text format.
+ */
+struct Measurement {
+  /// @brief The name of a target (e.g., `Used` of memory usage).
+  std::string op{};
+
+  /// @brief The name of a statistic (e.g., `Total`).
+  std::string stat{};
+
+  /// @brief A measured value.
+  std::variant<uint64_t, double> value{};
+};
+
+/// @brief A function that returns measurements of an additional metric.
+using MetricFunc = std::function<std::vector<Measurement>()>;
 
 /*############################################################################*
  * Utility functions

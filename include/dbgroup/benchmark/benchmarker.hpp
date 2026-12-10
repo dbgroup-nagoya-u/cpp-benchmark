@@ -18,11 +18,14 @@
 #define DBGROUP_BENCHMARK_BENCHMARKER_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cinttypes>
 #include <clocale>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <exception>
 #include <future>
@@ -34,6 +37,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 // #include <format>
 // #include <locale>
@@ -65,6 +69,9 @@ class Benchmarker
   using OPType = OperationEngine::OPType;
   using StopWatches = std::array<StopWatch, OPType::kTotalNum>;
   using Worker = component::Worker<Target, OperationEngine>;
+
+  /// @brief An additional metric registered by a builder (defined below).
+  struct Metric;
 
  public:
   /*##########################################################################*
@@ -123,7 +130,7 @@ class Benchmarker
       }
       return std::unique_ptr<Benchmarker>{
           new Benchmarker{target_, target_name_, op_engine_, thread_num_, target_latency_,
-                          timeout_in_sec_, rand_seed_, output_as_csv_}};
+                          timeout_in_sec_, rand_seed_, output_as_csv_, metrics_}};
     }
 
     /**
@@ -189,6 +196,34 @@ class Benchmarker
       return *this;
     }
 
+    /**
+     * @brief Add a metric output in addition to throughput and latency.
+     *
+     * A given function is called after measurement (i.e., after all the
+     * workers have finished and `Target::PostProcess` has been called) in the
+     * main thread, and its measurements are output after latency. Metrics are
+     * output in the order of their addition.
+     *
+     * @param metric The name of a metric (e.g., `Memory`).
+     * @param unit The unit of a metric for text outputs (e.g., `byte`).
+     * @param func A function that returns measurements of a metric.
+     * @return Oneself.
+     * @throws std::invalid_argument if `func` is empty.
+     */
+    auto
+    AddMetric(  //
+        std::string metric,
+        std::string unit,
+        MetricFunc func)  //
+        -> Builder&
+    {
+      if (func == nullptr) {
+        throw std::invalid_argument{"A function for a metric must not be empty."};
+      }
+      metrics_.push_back(Metric{std::move(metric), std::move(unit), std::move(func)});
+      return *this;
+    }
+
    private:
     /*########################################################################*
      * Internal member variables
@@ -217,6 +252,9 @@ class Benchmarker
 
     /// @brief A flat to output measured results as CSV or TXT.
     bool output_as_csv_{false};
+
+    /// @brief Additional metrics.
+    std::vector<Metric> metrics_{};
   };
 
   /*##########################################################################*
@@ -245,6 +283,8 @@ class Benchmarker
    * @throws Any exception thrown in worker threads or the target's pre/post
    * processing. If several exceptions occur, the first one detected is
    * rethrown after all the worker threads have been joined.
+   * @throws Any exception thrown by functions of additional metrics. In this
+   * case, no results are output.
    */
   void
   Run()
@@ -342,6 +382,13 @@ class Benchmarker
      *------------------------------------------------------------------------*/
     Log("...Finish running.");
 
+    // measure additional metrics before outputs to avoid partial results
+    std::vector<std::vector<Measurement>> measurements{};
+    measurements.reserve(metrics_.size());
+    for (const auto& metric : metrics_) {
+      measurements.emplace_back(metric.func());
+    }
+
     auto& stop_watches = results[0];
     for (size_t thd_id = 1; thd_id < thread_num_; ++thd_id) {
       for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
@@ -353,6 +400,7 @@ class Benchmarker
     LogThroughput(stop_watches);
     Log("");
     LogLatency(stop_watches);
+    LogMetrics(measurements);
     Log("\n*** FINISH ***\n");
   }
 
@@ -364,6 +412,24 @@ class Benchmarker
   /// @brief Targets for calculating percentile latency.
   static constexpr auto kDefaultLatency  //
       = {0.0, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 0.999, 0.9999, 1.0};
+
+  /*##########################################################################*
+   * Internal types
+   *##########################################################################*/
+
+  /**
+   * @brief An additional metric registered by a builder.
+   */
+  struct Metric {
+    /// @brief The name of this metric (e.g., `Memory`).
+    std::string name{};
+
+    /// @brief The unit of this metric for text outputs (e.g., `byte`).
+    std::string unit{};
+
+    /// @brief A function that returns measurements of this metric.
+    MetricFunc func{};
+  };
 
   /*##########################################################################*
    * Internal constructors
@@ -380,6 +446,7 @@ class Benchmarker
    * @param timeout_in_sec Seconds to timeout.
    * @param rand_seed A base random seed.
    * @param output_as_csv A flag to output benchmarking results as CSV or TEXT.
+   * @param metrics Additional metrics.
    */
   Benchmarker(  //
       Target& target,
@@ -389,7 +456,8 @@ class Benchmarker
       std::vector<double> target_latency,
       const size_t timeout_in_sec,
       const size_t rand_seed,
-      const bool output_as_csv)
+      const bool output_as_csv,
+      std::vector<Metric> metrics)
       : target_{target}
       , target_name_{std::move(target_name)}
       , op_engine_{op_engine}
@@ -398,6 +466,7 @@ class Benchmarker
       , rand_seed_{rand_seed}
       , timeout_in_sec_{timeout_in_sec}
       , output_as_csv_{output_as_csv}
+      , metrics_{std::move(metrics)}
   {
   }
 
@@ -595,6 +664,76 @@ class Benchmarker
   }
 
   /**
+   * @brief Output measurements of additional metrics to stdout.
+   *
+   * @param measurements Measurements of each metric.
+   */
+  void
+  LogMetrics(  //
+      const std::vector<std::vector<Measurement>>& measurements) const
+  {
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    constexpr auto* kOutUIntFormat = "  %-10s: %'17" PRIu64 "\n";
+    constexpr auto* kOutFloatFormat = "  %-10s: %'17.2f\n";
+    constexpr auto* kCsvUIntFormat = "%s,%s,%s,%" PRIu64 "\n";
+    constexpr auto* kCsvFloatFormat = "%s,%s,%s,%.15g\n";
+    auto output = [&](const std::string& name, const std::string& label, const Measurement& m) {
+      if (const auto* val = std::get_if<uint64_t>(&m.value)) {
+        if (output_as_csv_) {
+          printf(kCsvUIntFormat, name.c_str(), m.op.c_str(), m.stat.c_str(), *val);
+        } else {
+          printf(kOutUIntFormat, label.c_str(), *val);
+        }
+      } else {
+        const auto fval = std::get<double>(m.value);
+        if (output_as_csv_) {
+          printf(kCsvFloatFormat, name.c_str(), m.op.c_str(), m.stat.c_str(), fval);
+        } else {
+          printf(kOutFloatFormat, label.c_str(), fval);
+        }
+      }
+    };
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+
+    // use thousands separators only for outputs in text
+    std::string orig_locale{};
+    if (!output_as_csv_) {
+      // NOLINTNEXTLINE(concurrency-mt-unsafe)
+      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
+        orig_locale = cur;
+      }
+      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
+    }
+
+    for (size_t i = 0; i < metrics_.size(); ++i) {
+      const auto& [name, unit, func] = metrics_[i];
+      const auto& ms = measurements[i];
+      if (ms.empty()) continue;
+
+      // show statistics in text only if they differ in a metric
+      const auto show_stat =
+          std::ranges::any_of(ms, [&](const auto& m) { return m.stat != ms.front().stat; });
+      std::string header{name};
+      if (!unit.empty()) {
+        header.append(" [").append(unit).append("]");
+      }
+      Log("");
+      Log(header.append(":"));
+      for (const auto& m : ms) {
+        std::string label{m.op};
+        if (show_stat) {
+          label.append(" (").append(m.stat).append(")");
+        }
+        output(name, label, m);
+      }
+    }
+
+    if (!orig_locale.empty()) {
+      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
+    }
+  }
+
+  /**
    * @brief Log a message to stdout if the output mode is `text`.
    *
    * @param message An output message.
@@ -644,6 +783,9 @@ class Benchmarker
 
   /// @brief A flat to output measured results as CSV or TXT.
   const bool output_as_csv_{};
+
+  /// @brief Additional metrics.
+  const std::vector<Metric> metrics_{};
 };
 
 }  // namespace dbgroup::benchmark
