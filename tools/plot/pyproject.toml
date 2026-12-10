@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cpp-benchmark-plot"
+version = "0.1.0"
+description = "Plot results of benchmarks with cpp-benchmark as SVG or PDF figures"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = [
+  "fonttools",
+  "matplotlib>=3.7",
+  "numpy",
+  "pandas",
+  "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["ruff"]
+
+[project.scripts]
+cpp-benchmark-plot = "cpp_benchmark_plot.plot:cli"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP", "I"]

@@ -11,6 +11,7 @@
     - [Preventing Compiler Optimizations](#preventing-compiler-optimizations)
     - [Flowchart of User-defined Functions in RunBench](#flowchart-of-user-defined-functions-in-runbench)
     - [Definitions of Measured Values](#definitions-of-measured-values)
+- [Plotting Results](#plotting-results)
 - [Acknowledgments](#acknowledgments)
 
 ## Build
@@ -101,6 +102,10 @@ This benchmarker is designed to compare the relative performance of operations w
 - **Throughput**: The total number of executions is divided by the average measured duration per worker (i.e., the sum of measured durations divided by the number of workers). Thus, throughput is another view of average latency rather than wall-clock throughput, and it is intended for relative comparisons. Throughput of each operation type is computed only from the measured durations of that type, so the sum of them does not necessarily equal the total throughput.
 - **Termination**: Each worker stops when its `OperationEngine::OPIter` runs out of operations (e.g., in workloads that build or destroy an index) or when a timeout expires (see `Builder::SetTimeOut`), whichever comes first. When the timeout expires, each worker stops after completing its current operation. Note that if some workers finish earlier than others, the remaining workers run with lower contention. Thus, in workloads measured until a timeout, let `OperationEngine::OPIter` generate enough operations so that no worker runs out of them before the timeout.
 - **Overheads**: Each measured duration includes the overhead of reading a clock (typically tens of nanoseconds), which is not negligible for operations shorter than hundreds of nanoseconds.
+
+## Plotting Results
+
+[`tools/plot`](tools/plot) provides a Python package to convert results in CSV format (`--csv`) into SVG or PDF figures for slides and papers. See [its README](tools/plot/README.md) for details.
 
 ## Acknowledgments
 
