@@ -85,6 +85,9 @@
     "*": true,
     "ignore": false
   },
+  "cSpell.ignoreRegExpList": [
+    "/NOLINT(?:BEGIN|END|NEXTLINE)?\\(.*?\\)/g"
+  ],
   "cSpell.words": [
     "alignas",
     "CPUs",

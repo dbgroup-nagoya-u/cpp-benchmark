@@ -115,12 +115,12 @@ DoNotOptimize(  //
 {
   if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= sizeof(T*)) {
 #if defined(__clang__)
-    asm volatile("" : "+r,m"(value) : : "memory");  // NOLINT
+    asm volatile("" : "+r,m"(value) : : "memory");
 #else
-    asm volatile("" : "+m,r"(value) : : "memory");  // NOLINT
+    asm volatile("" : "+m,r"(value) : : "memory");
 #endif
   } else {
-    asm volatile("" : "+m"(value) : : "memory");  // NOLINT
+    asm volatile("" : "+m"(value) : : "memory");
   }
 }
 
@@ -138,7 +138,7 @@ template <class T>
 DoNotOptimize(  //
     const T& value) noexcept
 {
-  asm volatile("" : : "r,m"(value) : "memory");  // NOLINT
+  asm volatile("" : : "r,m"(value) : "memory");
 }
 
 }  // namespace dbgroup::benchmark

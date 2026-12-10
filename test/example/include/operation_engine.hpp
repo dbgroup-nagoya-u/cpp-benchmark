@@ -204,7 +204,7 @@ class OperationEngine
    */
   [[nodiscard]]
   auto
-  GetOPIter(  // NOLINT
+  GetOPIter(  // NOLINT(readability-convert-member-functions-to-static)
       [[maybe_unused]] const size_t thread_id,
       const size_t rand_seed) const  //
       -> OPIter

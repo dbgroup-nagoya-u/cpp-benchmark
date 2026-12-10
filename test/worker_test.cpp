@@ -99,7 +99,7 @@ class WorkerFixture : public ::testing::Test
       const StopWatch& sw)
   {
     auto prev = sw.Quantile(0);
-    for (size_t i = 1; i < 100; ++i) {  // NOLINT
+    for (size_t i = 1; i < 100; ++i) {
       auto cur = sw.Quantile(static_cast<double>(i) / 100.0);
       EXPECT_LE(prev, cur);
       prev = cur;

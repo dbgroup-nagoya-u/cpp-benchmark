@@ -9,6 +9,7 @@ cert-*,
 -cert-msc51-cpp,
 cppcoreguidelines-*,
 -cppcoreguidelines-avoid-c-arrays,
+-cppcoreguidelines-avoid-magic-numbers,
 -cppcoreguidelines-avoid-do-while,
 -cppcoreguidelines-pro-bounds-constant-array-index,
 concurrency-*,
@@ -16,6 +17,7 @@ google-*,
 hicpp-*,
 -hicpp-avoid-c-arrays,
 -hicpp-braces-around-statements,
+-hicpp-no-assembler,
 llvm-*,
 -llvm-header-guard,
 misc-*,
@@ -25,6 +27,7 @@ modernize-*,
 readability-*,
 -readability-braces-around-statements,
 -readability-identifier-length,
+-readability-magic-numbers,
 -readability-redundant-member-init,
 performance-*,'
 WarningsAsErrors: ''
@@ -53,6 +56,10 @@ CheckOptions:
     value:           CamelCase
   - key:             readability-identifier-naming.VariableCase
     value:           lower_case
+  - key:             readability-identifier-naming.ClassMemberCase
+    value:           lower_case
+  - key:             readability-identifier-naming.ClassMemberSuffix
+    value:           _
   - key:             cert-dcl16-c.NewSuffixes
     value:           'L;LL;LU;LLU'
   - key:             cert-oop54-cpp.WarnOnlyIfThisHasSuspiciousField

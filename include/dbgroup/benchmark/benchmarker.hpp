@@ -83,7 +83,7 @@ class Benchmarker
      */
     Builder(  //
         Target& target,
-        std::string target_name,  // NOLINT
+        std::string target_name,
         OperationEngine& op_engine)
         : target_{target}
         , target_name_{std::move(target_name)}
@@ -208,7 +208,7 @@ class Benchmarker
     std::vector<double> target_latency_{kDefaultLatency};
 
     /// @brief Seconds to timeout.
-    size_t timeout_in_sec_{3600};  // NOLINT
+    size_t timeout_in_sec_{3600};
 
     /// @brief A base random seed.
     size_t rand_seed_{std::random_device{}()};
@@ -381,7 +381,7 @@ class Benchmarker
    */
   Benchmarker(  //
       Target& target,
-      std::string target_name,  // NOLINT
+      std::string target_name,
       OperationEngine& op_engine,
       const size_t thread_num,
       std::vector<double> target_latency,
@@ -479,7 +479,7 @@ class Benchmarker
     //   }
     // };
 
-    // NOLINTBEGIN
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     constexpr auto* kOutFormat = "  %-10s: %'17.2f\n";
     constexpr auto* kCsvFormat = "Throughput,%s,Avg,%f\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
@@ -492,15 +492,16 @@ class Benchmarker
         printf(kOutFormat, cstr, throughput);
       }
     };
-    // NOLINTEND
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
     // use thousands separators only for outputs in text
     std::string orig_locale{};
     if (!output_as_csv_) {
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {  // NOLINT
+      // NOLINTNEXTLINE(concurrency-mt-unsafe)
+      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
         orig_locale = cur;
       }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT
+      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
     }
 
     Log("Throughput [OPS/s]:");
@@ -518,7 +519,7 @@ class Benchmarker
     }
 
     if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT
+      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
     }
   }
 
@@ -546,7 +547,7 @@ class Benchmarker
     //   }
     // };
 
-    // NOLINTBEGIN
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     constexpr auto* kOutFormat = "    %6.2f: %'15zu\n";
     constexpr auto* kCsvFormat = "Latency,%s,%g,%zu\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
@@ -560,15 +561,16 @@ class Benchmarker
         }
       }
     };
-    // NOLINTEND
+    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
     // use thousands separators only for outputs in text
     std::string orig_locale{};
     if (!output_as_csv_) {
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {  // NOLINT
+      // NOLINTNEXTLINE(concurrency-mt-unsafe)
+      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
         orig_locale = cur;
       }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT
+      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
     }
 
     Log("Percentile Latency [ns]:");
@@ -586,7 +588,7 @@ class Benchmarker
     }
 
     if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT
+      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
     }
   }
 
