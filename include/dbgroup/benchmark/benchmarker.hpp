@@ -468,7 +468,7 @@ class Benchmarker
   LogThroughput(  //
       const StopWatches& stop_watches) const
   {
-    // constexpr auto* kOutFormat = "  {:10}: {:15.2Lf}\n";
+    // constexpr auto* kOutFormat = "  {:10}: {:17.2Lf}\n";
     // constexpr auto* kCsvFormat = "Throughput,{},Avg,{}\n";
     // auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
     //   const auto throughput = GetThroughput(sw);
@@ -480,7 +480,7 @@ class Benchmarker
     // };
 
     // NOLINTBEGIN
-    constexpr auto* kOutFormat = "  %-10s: %'15.2f\n";
+    constexpr auto* kOutFormat = "  %-10s: %'17.2f\n";
     constexpr auto* kCsvFormat = "Throughput,%s,Avg,%f\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
       const auto throughput = GetThroughput(sw);
