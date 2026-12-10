@@ -22,7 +22,7 @@
 #include <atomic>
 #include <cstddef>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
 #include <dbgroup/constants.hpp>
 

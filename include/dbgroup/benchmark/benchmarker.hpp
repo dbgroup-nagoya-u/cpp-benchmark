@@ -18,6 +18,7 @@
 #define DBGROUP_BENCHMARK_BENCHMARKER_HPP_
 
 // C++ standard libraries
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <clocale>
@@ -30,13 +31,14 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
 // #include <format>
 // #include <locale>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>

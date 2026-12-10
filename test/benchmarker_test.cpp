@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+// the corresponding header
 #include "dbgroup/benchmark/benchmarker.hpp"
 
 // C++ standard libraries
@@ -25,7 +26,7 @@
 #include <stdexcept>
 #include <string>
 
-// external sources
+// external libraries
 #include <gtest/gtest.h>
 
 // local sources

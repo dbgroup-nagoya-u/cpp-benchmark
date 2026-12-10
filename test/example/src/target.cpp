@@ -24,7 +24,7 @@
 #include <mutex>
 #include <shared_mutex>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/utility.hpp>
 
 // local sources

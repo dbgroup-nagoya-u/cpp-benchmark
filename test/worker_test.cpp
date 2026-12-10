@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+// the corresponding header
 #include "dbgroup/benchmark/component/worker.hpp"
 
 // C++ standard libraries
@@ -25,7 +26,7 @@
 // external libraries
 #include <gtest/gtest.h>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
 
 // local sources

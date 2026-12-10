@@ -18,11 +18,12 @@
 #define DBGROUP_BENCHMARK_VALIDATOR_HPP_
 
 // C++ standard libraries
+#include <cstddef>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/thread/id_manager.hpp>
 
 namespace dbgroup::benchmark

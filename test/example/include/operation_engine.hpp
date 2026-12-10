@@ -25,7 +25,7 @@
 #include <string_view>
 #include <utility>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/random/zipf.hpp>
 
 // local sources
