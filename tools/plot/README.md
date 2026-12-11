@@ -41,6 +41,8 @@ Each row of input CSV files (without headers) ends with four columns output by c
 | `Latency`    | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
 | others       | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
 
+Rows of timelines (`ThroughputTimeline` and `LatencyTimeline(<quantile>)` output with `Builder::SetTimelineInterval`) are ignored for now.
+
 Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
 
 Give names of the prepended columns by `--columns` (e.g., `--columns impl,thread,skew`) or a profile. `--columns` also accepts names of all the columns. Results without prepended columns are accepted as they are.

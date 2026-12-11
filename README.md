@@ -105,6 +105,32 @@ Memory,Allocated,Total,2345678901
 - In text format, statistics are shown beside operations (e.g., `Read (Avg)`) only if they differ in a metric. Metrics without measurements are not output.
 - If a function throws an exception, `Benchmarker::Run` rethrows it without outputting any results.
 
+### Outputting Timelines
+
+`Builder::SetTimelineInterval` outputs throughput and latency for each interval in addition to overall results, which is useful for observing changes in performance during a benchmark (e.g., in workloads with phases). Timelines are disabled by default (i.e., an interval of zero).
+
+```cpp
+builder.SetTimelineInterval(std::chrono::milliseconds{100});
+```
+
+```text
+Throughput Timeline [OPS/s]:
+     0.100 s:      9,511,800.00
+     0.200 s:      9,468,900.00
+```
+
+```csv
+ThroughputTimeline,Read,0.100,4765640.000000
+ThroughputTimeline,Total,0.100,9531270.000000
+LatencyTimeline(0.99),Read,0.100,933
+LatencyTimeline(0.99),Total,0.100,1073
+```
+
+- The third column in CSV format is the end of each interval in seconds from the start of measurement. The last interval ends at the end of the last operation, so it may be shorter or longer than the others: if it is shorter than 10% of the interval (e.g., a fraction after a timeout that is a multiple of the interval), it is merged into the previous one because its throughput is unstable.
+- In CSV format, throughput is output for each operation (with executions in the whole benchmark) and `Total` in all the intervals, where intervals without executions have zero throughput. Latency is output for each percentile given by `Builder::SetTargetLatency` only in intervals with executions.
+- In text format, only total throughput is output.
+- Each worker keeps stopwatches (about 16 KiB each) for each operation type and interval, so memory usage grows with the length of benchmarks (e.g., about 100 MiB per worker for 11 operation types and 600 intervals).
+
 ### Pinning Worker Threads
 
 `Builder::SetAffinity` pins worker threads to logical CPUs according to `dbgroup::thread::AffinityPolicy` of [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility) (defined in `dbgroup/thread/affinity.hpp`). Workers are not pinned by default (`kNone`).
@@ -163,6 +189,7 @@ This benchmarker is designed to compare the relative performance of operations w
 - **Latency**: Each worker measures only the duration of each `Target::Execute` call. Preparation for each operation (i.e., generating it with `OperationEngine::OPIter`) is excluded from measurements because it depends on workloads. If `Target::Execute` returns `n > 1` (e.g., the number of records read by a scan), the measured duration divided by `n` is recorded as the latency of `n` executions.
 - **Percentile latency**: Latency is recorded in a fixed-size sketch based on DDSketch, so percentiles are approximate with a relative error of about 0.7%.
 - **Throughput**: The total number of executions is divided by the average measured duration per worker (i.e., the sum of measured durations divided by the number of workers). Thus, throughput is another view of average latency rather than wall-clock throughput, and it is intended for relative comparisons. Throughput of each operation type is computed only from the measured durations of that type, so the sum of them does not necessarily equal the total throughput.
+- **Timeline**: Intervals start when workers start measurement, and each operation is counted in the interval where it starts (i.e., where the previous operation of the same worker ended). Throughput in each interval is the number of executions divided by the length of the interval (i.e., wall-clock throughput), unlike overall throughput. Thus, overall throughput is not equal to the average of throughput in intervals.
 - **Termination**: Each worker stops when its `OperationEngine::OPIter` runs out of operations (e.g., in workloads that build or destroy an index) or when a timeout expires (see `Builder::SetTimeOut`), whichever comes first. When the timeout expires, each worker stops after completing its current operation. Note that if some workers finish earlier than others, the remaining workers run with lower contention. Thus, in workloads measured until a timeout, let `OperationEngine::OPIter` generate enough operations so that no worker runs out of them before the timeout.
 - **Overheads**: Each measured duration includes the overhead of reading a clock (typically tens of nanoseconds), which is not negligible for operations shorter than hundreds of nanoseconds.
 
