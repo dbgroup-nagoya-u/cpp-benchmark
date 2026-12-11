@@ -1,0 +1,116 @@
+version: "0.2"
+enabledFileTypes:
+  "*": true
+  ignore: false
+useGitignore: true
+ignoreRegExpList:
+  # include directives (e.g., `#include <cstddef>`)
+  - "/#include\\s*[<\"][^>\"]*[>\"]/g"
+  # NOLINT comments with check names (e.g., `NOLINTNEXTLINE(bugprone-*)`)
+  - "/NOLINT(?:BEGIN|END|NEXTLINE)?(?:\\([^)]*\\))?/g"
+  # compiler/CMake options (e.g., `-DCMAKE_BUILD_TYPE`, `-Wextra`, `-fsanitize`)
+  - "/(?<![\\w-])-[DWf][\\w-]*/g"
+overrides:
+  # C++ code blocks and LaTeX math in Markdown documents
+  - filename: "**/*.md"
+    dictionaries:
+      - cpp
+      - cpp-legacy
+      - cpp-refined
+    ignoreRegExpList:
+      # LaTeX commands in math expressions
+      - "/\\\\[A-Za-z]+/g"
+  # plotting and font terms in the Python tool
+  - filename: "tools/plot/**"
+    # cspell:disable
+    words:
+      - acmart
+      - addfont
+      - axisbelow
+      - boxprops
+      - cachedir
+      - capprops
+      - coeff
+      - columnspacing
+      - edgecolor
+      - elinewidth
+      - ERRORBAR
+      - facecolor
+      - figsize
+      - fontset
+      - FONTSIZE
+      - fonttools
+      - fonttype
+      - frameon
+      - getpid
+      - glyf
+      - Gops
+      - handlelength
+      - hmtx
+      - Kops
+      - labelsize
+      - Libertinus
+      - linestyle
+      - LINESTYLES
+      - linuxlibertine
+      - loca
+      - logx
+      - markeredgewidth
+      - markerfacecolor
+      - markersize
+      - masstree
+      - mathdefault
+      - mathtext
+      - matplotlib
+      - maxp
+      - mcolors
+      - medianprops
+      - minmax
+      - ncol
+      - numpy
+      - Okabe
+      - PACMMOD
+      - pipenv
+      - Pipfile
+      - pyproject
+      - pyyaml
+      - rcdefaults
+      - setuptools
+      - sfnt
+      - showfliers
+      - sigconf
+      - STIX
+      - stixsans
+      - textcoords
+      - ttflist
+      - VORG
+      - whishi
+      - whiskerprops
+      - whislo
+      - xerr
+      - xlabel
+      - xlim
+      - xscale
+      - xtick
+      - xticklabels
+      - xticks
+      - xytext
+      - yakushima
+      - yerr
+      - ylabel
+      - ylim
+      - yscale
+      - ytick
+    # cspell:enable
+words:
+  - ctest
+  - dbgroup
+  - endforeach
+  - endfunction
+  - gflags
+  - JPNP
+  - KAKENHI
+  - NEDO
+  - setarch
+  - STREQUAL
+  - zipf

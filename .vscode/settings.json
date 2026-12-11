@@ -80,43 +80,6 @@
   "markdown.extension.list.indentationSize": "inherit",
   "markdown.extension.tableFormatter.enabled": false,
   "markdown.extension.toc.levels": "2..3",
-  // local dictionary
-  "cSpell.enabledFileTypes": {
-    "*": true,
-    "ignore": false
-  },
-  "cSpell.ignoreRegExpList": [
-    "/NOLINT(?:BEGIN|END|NEXTLINE)?\\(.*?\\)/g"
-  ],
-  "cSpell.words": [
-    "alignas",
-    "CPUs",
-    "ctest",
-    "dbgroup",
-    "DBUILD",
-    "DCMAKE",
-    "DCPP",
-    "DMWCAS",
-    "endfunction",
-    "gflags",
-    "GLOG",
-    "googletest",
-    "gtest",
-    "JPNP",
-    "KAKENHI",
-    "libgflags",
-    "Masson",
-    "mutex",
-    "NEDO",
-    "NOLINT",
-    "pthread",
-    "PVLDB",
-    "Quantile",
-    "stod",
-    "STREQUAL",
-    "Wextra",
-    "zipf"
-  ],
   "files.associations": {
     "fstream": "cpp",
     "thread": "cpp",
