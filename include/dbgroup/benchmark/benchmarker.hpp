@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -46,6 +47,7 @@
 #include <dbgroup/benchmark/stop_watch.hpp>
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
+#include <dbgroup/thread/affinity.hpp>
 
 // local sources
 #include "dbgroup/benchmark/component/worker.hpp"
@@ -69,6 +71,7 @@ class Benchmarker
   using OPType = OperationEngine::OPType;
   using StopWatches = std::array<StopWatch, OPType::kTotalNum>;
   using Worker = component::Worker<Target, OperationEngine>;
+  using AffinityPolicy = ::dbgroup::thread::AffinityPolicy;
 
   /// @brief An additional metric registered by a builder (defined below).
   struct Metric;
@@ -130,7 +133,7 @@ class Benchmarker
       }
       return std::unique_ptr<Benchmarker>{
           new Benchmarker{target_, target_name_, op_engine_, thread_num_, target_latency_,
-                          timeout_in_sec_, rand_seed_, output_as_csv_, metrics_}};
+                          timeout_in_sec_, rand_seed_, affinity_, output_as_csv_, metrics_}};
     }
 
     /**
@@ -182,6 +185,27 @@ class Benchmarker
         -> Builder&
     {
       rand_seed_ = rand_seed;
+      return *this;
+    }
+
+    /**
+     * @brief Pin worker threads to logical CPUs.
+     *
+     * Each worker pins itself before `Target::SetUpForWorker`, so its
+     * thread-local data are allocated on its NUMA node. If there are more
+     * workers than logical CPUs, the remaining workers are pinned in the same
+     * order again. On platforms without CPU topology (e.g., other than Linux),
+     * workers are not pinned.
+     *
+     * @param policy An affinity policy (`kNone` by default).
+     * @return Oneself.
+     */
+    constexpr auto
+    SetAffinity(                               //
+        const AffinityPolicy policy) noexcept  //
+        -> Builder&
+    {
+      affinity_ = policy;
       return *this;
     }
 
@@ -250,6 +274,9 @@ class Benchmarker
     /// @brief A base random seed.
     size_t rand_seed_{std::random_device{}()};
 
+    /// @brief An affinity policy for pinning worker threads.
+    AffinityPolicy affinity_{AffinityPolicy::kNone};
+
     /// @brief A flat to output measured results as CSV or TXT.
     bool output_as_csv_{false};
 
@@ -280,8 +307,9 @@ class Benchmarker
   /**
    * @brief Run benchmark and output results to stdout.
    *
-   * @throws Any exception thrown in worker threads or the target's pre/post
-   * processing. If several exceptions occur, the first one detected is
+   * @throws std::runtime_error if the CPU topology has an invalid format.
+   * @throws Any exception thrown in worker threads (including pinning them) or
+   * the target's pre/post processing. If several exceptions occur, the first one detected is
    * rethrown after all the worker threads have been joined.
    * @throws Any exception thrown by functions of additional metrics. In this
    * case, no results are output.
@@ -294,6 +322,7 @@ class Benchmarker
      * Preparation of benchmark workers
      *------------------------------------------------------------------------*/
     Log("...Prepare workers for benchmarking.");
+    const auto& placement = PreparePlacement();
     is_running_.store(true, kRelaxed);
     ready_for_benchmarking_.store(false, kRelaxed);
     worker_cnt_.store(0, kRelaxed);
@@ -317,7 +346,8 @@ class Benchmarker
       for (size_t thd_id = 0; thd_id < thread_num_; ++thd_id) {
         std::promise<StopWatches> res_p{};
         auto future = res_p.get_future();
-        workers.emplace_back(&Benchmarker::RunWorker, this, std::move(res_p), thd_id, rand());
+        workers.emplace_back(&Benchmarker::RunWorker, this,  //
+                             std::move(res_p), thd_id, rand(), std::cref(placement));
         result_futures.emplace_back(std::move(future));
       }
     } catch (...) {
@@ -445,6 +475,7 @@ class Benchmarker
    * @param target_latency A set of percentiles for measuring latency.
    * @param timeout_in_sec Seconds to timeout.
    * @param rand_seed A base random seed.
+   * @param affinity An affinity policy for pinning worker threads.
    * @param output_as_csv A flag to output benchmarking results as CSV or TEXT.
    * @param metrics Additional metrics.
    */
@@ -456,6 +487,7 @@ class Benchmarker
       std::vector<double> target_latency,
       const size_t timeout_in_sec,
       const size_t rand_seed,
+      const AffinityPolicy affinity,
       const bool output_as_csv,
       std::vector<Metric> metrics)
       : target_{target}
@@ -465,6 +497,7 @@ class Benchmarker
       , target_latency_{std::move(target_latency)}
       , rand_seed_{rand_seed}
       , timeout_in_sec_{timeout_in_sec}
+      , affinity_{affinity}
       , output_as_csv_{output_as_csv}
       , metrics_{std::move(metrics)}
   {
@@ -490,11 +523,34 @@ class Benchmarker
   }
 
   /**
+   * @brief Compute logical CPUs for pinning workers and log the decision.
+   *
+   * @return The IDs of logical CPUs (empty if workers are not pinned).
+   */
+  [[nodiscard]]
+  auto
+  PreparePlacement() const  //
+      -> std::vector<size_t>
+  {
+    if (affinity_ == AffinityPolicy::kNone) return {};
+
+    auto placement = ::dbgroup::thread::CPUTopology::Load().GetPlacement(affinity_);
+    if (placement.empty()) {
+      Log("...Skip pinning workers: CPU topology is unavailable.");
+    } else {
+      Log("...Pin workers (" + std::string{::dbgroup::thread::ToString(affinity_)} + ").");
+    }
+    return placement;
+  }
+
+  /**
    * @brief Run a worker thread to measure throughput or latency.
    *
    * @param result_p A promise of a worker pointer that holds benchmarking results.
    * @param thread_id A unique thread ID.
    * @param rand_seed A random seed.
+   * @param placement The IDs of logical CPUs for pinning workers (empty if
+   * workers are not pinned).
    * @note If this worker throws an exception, it is stored in `result_p` and
    * interrupts the other workers.
    */
@@ -502,10 +558,15 @@ class Benchmarker
   RunWorker(  //
       std::promise<StopWatches> result_p,
       const size_t thread_id,
-      const size_t rand_seed)
+      const size_t rand_seed,
+      const std::vector<size_t>& placement)
   {
     auto is_counted = false;
     try {
+      if (!placement.empty()) {
+        // pin this thread before preparation for NUMA-local allocation
+        ::dbgroup::thread::PinCurrentThread(placement[thread_id % placement.size()]);
+      }
       Worker worker{target_, op_engine_, is_running_, thread_id, rand_seed};
       worker_cnt_.fetch_add(1, kRelease);
       is_counted = true;
@@ -780,6 +841,9 @@ class Benchmarker
 
   /// @brief Seconds to timeout.
   const std::chrono::seconds timeout_in_sec_{};
+
+  /// @brief An affinity policy for pinning worker threads.
+  const AffinityPolicy affinity_{};
 
   /// @brief A flat to output measured results as CSV or TXT.
   const bool output_as_csv_{};

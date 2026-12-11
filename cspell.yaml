@@ -107,10 +107,14 @@ words:
   - dbgroup
   - endforeach
   - endfunction
+  - getaffinity
   - gflags
   - JPNP
   - KAKENHI
   - NEDO
+  - NUMA
+  - numactl
   - setarch
   - STREQUAL
+  - taskset
   - zipf

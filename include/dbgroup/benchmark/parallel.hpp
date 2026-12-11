@@ -31,6 +31,7 @@
 
 // our libraries
 #include <dbgroup/constants.hpp>
+#include <dbgroup/thread/affinity.hpp>
 
 // local sources
 #include "dbgroup/benchmark/utility.hpp"
@@ -74,6 +75,12 @@ concept OperationGenerator = requires(const T& gen, size_t i) {
  * the threads. Even in this case, each thread calls `Target::TearDownForWorker`
  * if its `Target::SetUpForWorker` has succeeded.
  *
+ * If `policy` is not `kNone`, each thread pins itself to a logical CPU before
+ * `Target::SetUpForWorker` in the same manner as `Benchmarker` (i.e., the
+ * remaining threads are pinned in the same order again if there are more
+ * threads than logical CPUs). On platforms without CPU topology (e.g., other
+ * than Linux), threads are not pinned.
+ *
  * @tparam Target A benchmark target class.
  * @tparam Generator A class for generating operations.
  * @param target A benchmark target.
@@ -82,10 +89,13 @@ concept OperationGenerator = requires(const T& gen, size_t i) {
  * @param gen A function that receives a position and returns a pair of an
  * operation type and its arguments. Threads call it concurrently, so it must
  * be thread-safe.
+ * @param policy An affinity policy for pinning threads (`kNone` by default).
  * @return The sum of values returned by `Target::Execute` (e.g., the number of
  * successful operations).
  * @throw std::invalid_argument if `thread_num` is zero.
- * @throw Any exception thrown in threads (e.g., by `gen` or the target).
+ * @throw std::runtime_error if the CPU topology has an invalid format.
+ * @throw Any exception thrown in threads (e.g., by `gen`, the target, or
+ * pinning threads).
  */
 template <TargetClass Target, OperationGenerator<Target> Generator>
 auto
@@ -93,7 +103,8 @@ ExecuteInParallel(  //
     Target& target,
     const size_t op_num,
     const size_t thread_num,
-    const Generator& gen)  //
+    const Generator& gen,
+    const ::dbgroup::thread::AffinityPolicy policy = ::dbgroup::thread::AffinityPolicy::kNone)  //
     -> size_t
 {
   using Entry = std::pair<typename Target::OPType, typename Target::Operation>;
@@ -101,6 +112,12 @@ ExecuteInParallel(  //
   if (thread_num == 0) {
     throw std::invalid_argument{"The number of threads must be positive."};
   }
+
+  using ::dbgroup::thread::AffinityPolicy;
+  using ::dbgroup::thread::CPUTopology;
+  const auto placement = (policy == AffinityPolicy::kNone)
+                             ? std::vector<size_t>{}
+                             : CPUTopology::Load().GetPlacement(policy);
 
   std::atomic_bool is_running{true};
   std::mutex mtx{};
@@ -116,6 +133,10 @@ ExecuteInParallel(  //
   std::vector<size_t> counts(thread_num, 0);
   auto run = [&](const size_t thread_id, const size_t begin, const size_t end) {
     try {
+      if (!placement.empty()) {
+        // pin this thread before preparation for NUMA-local allocation
+        ::dbgroup::thread::PinCurrentThread(placement[thread_id % placement.size()]);
+      }
       target.SetUpForWorker();
     } catch (...) {
       keep_first_error();
