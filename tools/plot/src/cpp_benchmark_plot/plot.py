@@ -38,6 +38,10 @@ Examples (with columns `impl,thread,skew` prepended):
   %(prog)s results.csv --columns impl,thread,skew -y latency -x op --kind box \
     --where thread=8 skew=1.0 op=Read,Update -o fig
 
+  # throughput over time (with `Builder::SetTimelineInterval`)
+  %(prog)s results.csv --columns impl,thread,skew -y throughput -x time \
+    --where thread=8 skew=1.0 -o fig
+
   # read/update throughput of each implementation connected in order of the number of threads
   %(prog)s results.csv --columns impl,thread,skew -x throughput:Read -y throughput:Update \
     --along thread --annotate --where skew=1.0 -o fig
@@ -93,6 +97,9 @@ DESCRIPTION = __doc__ or ""
 # a pseudo column for latency distribution (percentiles on the x-axis)
 PERCENTILE = "percentile"
 
+# a pseudo column for timelines (the end of each interval in seconds on the x-axis)
+TIME = "time"
+
 # a column of operations, which can be used as -x/--series instead of `-y METRIC:OP`
 OP = "op"
 
@@ -104,6 +111,11 @@ CORE_COLUMNS = [*METRIC_COLUMNS, "value"]
 
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
+
+# values in the `metric` column for timelines, whose `stat` column has the end of each
+# interval in seconds (latency timelines have quantiles in their names)
+THROUGHPUT_TIMELINE = "ThroughputTimeline"
+LATENCY_TIMELINE_PATTERN = r"LatencyTimeline\((.*)\)"
 
 # formats of output files (the first one is the default)
 OUTPUT_FORMATS = ["svg", "pdf"]
@@ -132,6 +144,7 @@ UNIT_ON_NEW_LINE = {"svg"}
 DEFAULT_AXIS_LABELS = {
     OP: "Operation",
     PERCENTILE: "Percentile [%]",
+    TIME: "Time [s]",
 }
 
 # units for each metric: (scale factor, label)
@@ -464,6 +477,7 @@ class MetricSpec:
     unit: str  # a key of UNITS
     label: str  # a default axis label without units
     zero_if_missing: bool = False  # regard missing values as zero with `--along`
+    timeline: bool = False  # select rows of timelines (with `-x time`)
 
 
 def latency_label(
@@ -513,6 +527,9 @@ def parse_metric_spec(
     """
     name, *parts = spec.split(":")
     name = name.lower()
+    timeline = x == TIME
+    if timeline and kind != "line":
+        raise ValueError(f"timelines (-x {TIME}) support only line plots")
     if kind == "box" and name != LATENCY.lower():
         raise ValueError(f"box plots support only latency (-y latency[:OP]), not {name}")
 
@@ -533,9 +550,19 @@ def parse_metric_spec(
         metric = metrics[name]
         if len(parts) > 1:
             raise ValueError(f"invalid metric specification in {option}: {spec}")
+        if timeline and metric is not THROUGHPUT:
+            raise ValueError(
+                f"timelines (-x {TIME}) support only throughput and latency, not {name}"
+            )
         op = resolve_op(parts[0] if parts else None, metric.default_op)
         return MetricSpec(
-            metric.name, op, metric.stat, metric.unit, metric.label(op), metric.zero_if_missing
+            metric.name,
+            op,
+            metric.stat,
+            metric.unit,
+            metric.label(op),
+            metric.zero_if_missing,
+            timeline,
         )
 
     if name == LATENCY.lower():
@@ -557,12 +584,15 @@ def parse_metric_spec(
                 raise ValueError(f"do not specify a percentile in {option} for box plots")
         elif x == PERCENTILE and quantile is not None:
             raise ValueError(f"do not specify a percentile in {option} when -x is 'percentile'")
+        elif timeline and quantile is None:
+            raise ValueError(f"specify a percentile in {option} for timelines (e.g., latency:0.99)")
         elif x != PERCENTILE and quantile is None:
             raise ValueError(
                 "specify a percentile (e.g., latency:0.99), use -x percentile, or use --kind box"
             )
         op = resolve_op(op, "Total")
-        return MetricSpec(LATENCY, op, quantile, "time", latency_label(op, quantile))
+        label = latency_label(op, quantile)
+        return MetricSpec(LATENCY, op, quantile, "time", label, timeline=timeline)
 
     names = [*metrics, LATENCY.lower()]
     raise ValueError(f"unknown metric in {option}: {name} (use {or_list(names)})")
@@ -725,6 +755,8 @@ def select_metric(
     y: MetricSpec,
 ) -> pd.DataFrame:
     """Select rows of the given metric (and all operations if `y.op` is None)."""
+    if y.timeline:
+        return select_timeline(df, y)
     mask = df["metric"] == y.metric
     if y.op is not None:
         mask &= df[OP] == y.op
@@ -741,6 +773,34 @@ def select_metric(
         df = df[df["stat"] == y.stat]
     if df.empty:
         raise ValueError(f"no results with stat={y.stat}")
+    return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
+
+
+def select_timeline(
+    df: pd.DataFrame,
+    y: MetricSpec,
+) -> pd.DataFrame:
+    """Select rows of a timeline with the end of each interval in the `time` column."""
+    if TIME in df.columns:
+        raise ValueError(f"a column '{TIME}' conflicts with the pseudo column for timelines")
+    if y.metric == LATENCY:
+        quantiles = pd.to_numeric(
+            df["metric"].str.extract(f"^{LATENCY_TIMELINE_PATTERN}$")[0], errors="coerce"
+        )
+        mask = np.isclose(quantiles.fillna(-1.0), float(y.stat))
+        name = f"{LATENCY} at the {y.stat} quantile"
+    else:
+        mask = (df["metric"] == THROUGHPUT_TIMELINE).to_numpy()
+        name = y.metric
+    if y.op is not None:
+        mask = mask & (df[OP] == y.op).to_numpy()
+    df = df[mask]
+    if df.empty:
+        raise ValueError(
+            f"no timelines of {name} with op={y.op or 'any'} (measure them with "
+            "`Builder::SetTimelineInterval`)"
+        )
+    df = df.assign(**{TIME: pd.to_numeric(df["stat"], errors="coerce")})
     return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
 
 
@@ -1169,12 +1229,16 @@ def plot(
                 for v, j in zip(x_values, x_styles, strict=True):
                     proxies.append(make_patch(j, display_name(v, series_labels)))
         else:
-            ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **line_style(k))
+            style = line_style(k)
+            if args.x == TIME:
+                # thin markers out on dense timelines (lines and markers show series)
+                style["markevery"] = max(1, math.ceil(len(x_values) / args.max_xticks))
+            ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
 
     # axes
     logx = bool(args.logx) and numeric_x and not is_dist
     logy = args.logy if args.logy is not None else (is_dist or is_box)
-    set_limits(ax, args, logx, logy, zero_x=False)
+    set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
     if is_dist:
         ticks = [0.5] + [1 - 10**-k for k in range(1, 7) if 1 - 10**-k <= max(x_values) + 1e-9]
         ax.set_xticks([-math.log10(1 - q) for q in ticks])
@@ -1310,8 +1374,8 @@ def build_parser(
     parser.add_argument("-y", help=metric_help(profile))
     parser.add_argument(
         "-x",
-        help=f"a column for the x-axis (e.g., thread, {OP}, {PERCENTILE}), or a metric "
-        "in the same format as -y with --along",
+        help=f"a column for the x-axis (e.g., thread, {OP}, {PERCENTILE}, {TIME} for "
+        "timelines), or a metric in the same format as -y with --along",
     )
     parser.add_argument(
         "--series",
@@ -1471,8 +1535,8 @@ def parse_args(
     else:
         if args.kind != "line":
             parser.error("--along supports only line plots")
-        if args.along == PERCENTILE:
-            parser.error(f"--along cannot be '{PERCENTILE}'")
+        if args.along in (PERCENTILE, TIME):
+            parser.error(f"--along cannot be '{args.along}'")
         if args.series is not None and args.series == args.along:
             parser.error("--along and --series must be different columns")
     args.output = with_extension(args.output, args.format)

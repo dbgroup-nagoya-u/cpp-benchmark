@@ -58,6 +58,7 @@ overrides:
       - markeredgewidth
       - markerfacecolor
       - markersize
+      - markevery
       - masstree
       - mathdefault
       - mathtext

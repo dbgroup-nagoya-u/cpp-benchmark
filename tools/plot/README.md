@@ -8,6 +8,7 @@
 - [Basic Usage](#basic-usage)
     - [Throughput](#throughput)
     - [Latency](#latency)
+    - [Timelines](#timelines)
     - [Metrics on Both Axes](#metrics-on-both-axes)
     - [Sharing Legends among Figures](#sharing-legends-among-figures)
 - [Outputting Figures at Once](#outputting-figures-at-once)
@@ -35,13 +36,15 @@ pipenv run cpp-benchmark-plot --help
 
 Each row of input CSV files (without headers) ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads).
 
-| `metric`     | `op`                                   | `stat`                        | `value` |
-| ------------ | -------------------------------------- | ----------------------------- | ------- |
-| `Throughput` | an operation (e.g., `Read`) or `Total` | `Avg`                         | ops/s   |
-| `Latency`    | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
-| others       | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
+| `metric`                      | `op`                                   | `stat`                        | `value` |
+| ----------------------------- | -------------------------------------- | ----------------------------- | ------- |
+| `Throughput`                  | an operation (e.g., `Read`) or `Total` | `Avg`                         | ops/s   |
+| `Latency`                     | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
+| `ThroughputTimeline`          | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ops/s   |
+| `LatencyTimeline(<quantile>)` | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ns      |
+| others                        | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
 
-Rows of timelines (`ThroughputTimeline` and `LatencyTimeline(<quantile>)` output with `Builder::SetTimelineInterval`) are ignored for now.
+Rows of timelines are output with `Builder::SetTimelineInterval` and plotted with `-x time` (see [Timelines](#timelines)).
 
 Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
 
@@ -101,6 +104,7 @@ Metrics for `-y`:
 - `throughput[:OP]`: throughput of `OP` (default: `Total`).
 - `latency[:OP]:QUANTILE`: latency at a quantile (e.g., `latency:0.999`).
 - `latency[:OP]`: latency distribution with `-x percentile` or `--kind box`.
+- `throughput[:OP]` and `latency[:OP]:QUANTILE` with `-x time`: timelines (see [Timelines](#timelines)).
 - Metrics defined by a profile (e.g., `memory[:Used|Allocated]`).
 
 Figures are output as SVG files by default; use `--format pdf` for PDF files. The extension of the format is appended to `-o` unless it already has one (e.g., `-o throughput` gives `throughput.svg`), and an output path with the extension of another format is reported as an error.
@@ -159,6 +163,26 @@ cpp-benchmark-plot results.csv -o latency_box_op \
   --kind box -y latency -x op \
   --where thread=8 skew=1.0 op=Read,Update
 ```
+
+### Timelines
+
+Results with timelines (measured with `Builder::SetTimelineInterval`) are plotted over time by `-x time`, a pseudo column of the end of each interval in seconds. `-y` accepts `throughput[:OP]` and `latency[:OP]:QUANTILE` (quantiles given by `Builder::SetTargetLatency`).
+
+```bash
+# throughput of each implementation over time
+cpp-benchmark-plot results.csv -o throughput_time \
+  -y throughput -x time \
+  --where thread=8 skew=1.0
+
+# throughput of each operation over time
+cpp-benchmark-plot results.csv -o throughput_time_op \
+  -y throughput -x time --series op \
+  --where impl=b-tree thread=8 skew=1.0
+```
+
+- Timelines support only line plots, and markers are thinned out so that each line has at most `--max-xticks` markers.
+- Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
+- The x-axis starts at zero, and CSV files must not have a column named `time`.
 
 ### Metrics on Both Axes
 

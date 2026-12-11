@@ -129,6 +129,7 @@ LatencyTimeline(0.99),Total,0.100,1073
 - The third column in CSV format is the end of each interval in seconds from the start of measurement. The last interval ends at the end of the last operation, so it may be shorter or longer than the others: if it is shorter than 10% of the interval (e.g., a fraction after a timeout that is a multiple of the interval), it is merged into the previous one because its throughput is unstable.
 - In CSV format, throughput is output for each operation (with executions in the whole benchmark) and `Total` in all the intervals, where intervals without executions have zero throughput. Latency is output for each percentile given by `Builder::SetTargetLatency` only in intervals with executions.
 - In text format, only total throughput is output.
+- Timelines in CSV format can be plotted over time by [`tools/plot`](tools/plot) with `-x time`.
 - Each worker keeps stopwatches (about 16 KiB each) for each operation type and interval, so memory usage grows with the length of benchmarks (e.g., about 100 MiB per worker for 11 operation types and 600 intervals).
 
 ### Pinning Worker Threads
