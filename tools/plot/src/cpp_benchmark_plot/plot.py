@@ -42,6 +42,10 @@ Examples (with columns `impl,thread,skew` prepended):
   %(prog)s results.csv --columns impl,thread,skew -y throughput -x time \
     --where thread=8 skew=1.0 -o fig
 
+  # throughput of each phase (with `OPIter::GetPhase`)
+  %(prog)s results.csv --columns impl,thread,skew -y throughput -x phase --kind bar \
+    --where thread=8 skew=1.0 -o fig
+
   # read/update throughput of each implementation connected in order of the number of threads
   %(prog)s results.csv --columns impl,thread,skew -x throughput:Read -y throughput:Update \
     --along thread --annotate --where skew=1.0 -o fig
@@ -100,6 +104,12 @@ PERCENTILE = "percentile"
 # a pseudo column for timelines (the end of each interval in seconds on the x-axis)
 TIME = "time"
 
+# a pseudo column for results of each phase (the ID of each phase on the x-axis)
+PHASE = "phase"
+
+# a value in the `metric` column for the time when the first worker finished in seconds
+FIRST_WORKER_END = "FirstWorkerEnd"
+
 # a column of operations, which can be used as -x/--series instead of `-y METRIC:OP`
 OP = "op"
 
@@ -112,10 +122,6 @@ CORE_COLUMNS = [*METRIC_COLUMNS, "value"]
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
 
-# values in the `metric` column for timelines, whose `stat` column has the end of each
-# interval in seconds (latency timelines have quantiles in their names)
-THROUGHPUT_TIMELINE = "ThroughputTimeline"
-LATENCY_TIMELINE_PATTERN = r"LatencyTimeline\((.*)\)"
 
 # formats of output files (the first one is the default)
 OUTPUT_FORMATS = ["svg", "pdf"]
@@ -145,6 +151,7 @@ DEFAULT_AXIS_LABELS = {
     OP: "Operation",
     PERCENTILE: "Percentile [%]",
     TIME: "Time [s]",
+    PHASE: "Phase",
 }
 
 # units for each metric: (scale factor, label)
@@ -440,6 +447,40 @@ THROUGHPUT = Metric("Throughput", "Avg", "ops", zero_if_missing=True)
 
 
 @dataclass(frozen=True)
+class Split:
+    """Results split by intervals or phases, which are selected by a pseudo column in `-x`.
+
+    Their rows have values of the pseudo column (the end of an interval in seconds or the ID
+    of a phase) in the `stat` column, and latency rows have quantiles in their metric names.
+    """
+
+    name: str  # a name for messages (e.g., `timelines`)
+    throughput: str  # a value in the `metric` column for throughput
+    latency_pattern: str  # a regular expression of the `metric` column for latency
+    kinds: tuple[str, ...]  # supported plot types
+    source: str  # an API of cpp-benchmark to output the results
+
+
+# results split by intervals (`-x time`) or phases (`-x phase`)
+SPLITS = {
+    TIME: Split(
+        "timelines",
+        "ThroughputTimeline",
+        r"LatencyTimeline\((.*)\)",
+        ("line",),
+        "Builder::SetTimelineInterval",
+    ),
+    PHASE: Split(
+        "results of each phase",
+        "PhaseThroughput",
+        r"PhaseLatency\((.*)\)",
+        ("line", "bar"),
+        "OPIter::GetPhase",
+    ),
+}
+
+
+@dataclass(frozen=True)
 class Profile:
     """Settings specific to a benchmark, which wrapper scripts give to `main`.
 
@@ -477,7 +518,7 @@ class MetricSpec:
     unit: str  # a key of UNITS
     label: str  # a default axis label without units
     zero_if_missing: bool = False  # regard missing values as zero with `--along`
-    timeline: bool = False  # select rows of timelines (with `-x time`)
+    split: str | None = None  # a pseudo column of split results (`time` or `phase`)
 
 
 def latency_label(
@@ -527,9 +568,9 @@ def parse_metric_spec(
     """
     name, *parts = spec.split(":")
     name = name.lower()
-    timeline = x == TIME
-    if timeline and kind != "line":
-        raise ValueError(f"timelines (-x {TIME}) support only line plots")
+    split = SPLITS.get(x or "")
+    if split is not None and kind not in split.kinds:
+        raise ValueError(f"{split.name} (-x {x}) support only {or_list(split.kinds)} plots")
     if kind == "box" and name != LATENCY.lower():
         raise ValueError(f"box plots support only latency (-y latency[:OP]), not {name}")
 
@@ -550,9 +591,9 @@ def parse_metric_spec(
         metric = metrics[name]
         if len(parts) > 1:
             raise ValueError(f"invalid metric specification in {option}: {spec}")
-        if timeline and metric is not THROUGHPUT:
+        if split is not None and metric is not THROUGHPUT:
             raise ValueError(
-                f"timelines (-x {TIME}) support only throughput and latency, not {name}"
+                f"{split.name} (-x {x}) support only throughput and latency, not {name}"
             )
         op = resolve_op(parts[0] if parts else None, metric.default_op)
         return MetricSpec(
@@ -562,7 +603,7 @@ def parse_metric_spec(
             metric.unit,
             metric.label(op),
             metric.zero_if_missing,
-            timeline,
+            x if split is not None else None,
         )
 
     if name == LATENCY.lower():
@@ -584,15 +625,17 @@ def parse_metric_spec(
                 raise ValueError(f"do not specify a percentile in {option} for box plots")
         elif x == PERCENTILE and quantile is not None:
             raise ValueError(f"do not specify a percentile in {option} when -x is 'percentile'")
-        elif timeline and quantile is None:
-            raise ValueError(f"specify a percentile in {option} for timelines (e.g., latency:0.99)")
+        elif split is not None and quantile is None:
+            raise ValueError(
+                f"specify a percentile in {option} for {split.name} (e.g., latency:0.99)"
+            )
         elif x != PERCENTILE and quantile is None:
             raise ValueError(
                 "specify a percentile (e.g., latency:0.99), use -x percentile, or use --kind box"
             )
         op = resolve_op(op, "Total")
         label = latency_label(op, quantile)
-        return MetricSpec(LATENCY, op, quantile, "time", label, timeline=timeline)
+        return MetricSpec(LATENCY, op, quantile, "time", label, split=x if split else None)
 
     names = [*metrics, LATENCY.lower()]
     raise ValueError(f"unknown metric in {option}: {name} (use {or_list(names)})")
@@ -753,10 +796,15 @@ def load_results(
 def select_metric(
     df: pd.DataFrame,
     y: MetricSpec,
+    trim_tail: bool = False,
 ) -> pd.DataFrame:
-    """Select rows of the given metric (and all operations if `y.op` is None)."""
-    if y.timeline:
-        return select_timeline(df, y)
+    """Select rows of the given metric (and all operations if `y.op` is None).
+
+    If `trim_tail` is true, intervals of timelines after the first worker finished are removed.
+    """
+    if y.split is not None:
+        split = select_split(df, y)
+        return trim_timeline(split, df) if trim_tail else split
     mask = df["metric"] == y.metric
     if y.op is not None:
         mask &= df[OP] == y.op
@@ -776,32 +824,67 @@ def select_metric(
     return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
 
 
-def select_timeline(
+def select_split(
     df: pd.DataFrame,
     y: MetricSpec,
 ) -> pd.DataFrame:
-    """Select rows of a timeline with the end of each interval in the `time` column."""
-    if TIME in df.columns:
-        raise ValueError(f"a column '{TIME}' conflicts with the pseudo column for timelines")
+    """Select rows of split results with intervals or phases in the pseudo column."""
+    assert y.split is not None
+    split = SPLITS[y.split]
+    if y.split in df.columns:
+        raise ValueError(f"a column '{y.split}' conflicts with the pseudo column for {split.name}")
     if y.metric == LATENCY:
         quantiles = pd.to_numeric(
-            df["metric"].str.extract(f"^{LATENCY_TIMELINE_PATTERN}$")[0], errors="coerce"
+            df["metric"].str.extract(f"^{split.latency_pattern}$")[0], errors="coerce"
         )
         mask = np.isclose(quantiles.fillna(-1.0), float(y.stat))
         name = f"{LATENCY} at the {y.stat} quantile"
     else:
-        mask = (df["metric"] == THROUGHPUT_TIMELINE).to_numpy()
+        mask = (df["metric"] == split.throughput).to_numpy()
         name = y.metric
     if y.op is not None:
         mask = mask & (df[OP] == y.op).to_numpy()
     df = df[mask]
     if df.empty:
         raise ValueError(
-            f"no timelines of {name} with op={y.op or 'any'} (measure them with "
+            f"no {split.name} of {name} with op={y.op or 'any'} (measure them with "
+            f"`{split.source}`)"
+        )
+    df = df.assign(**{y.split: pd.to_numeric(df["stat"], errors="coerce")})
+    return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
+
+
+def trim_timeline(
+    timeline: pd.DataFrame,
+    df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Remove intervals that end after the first worker finished.
+
+    The remaining workers run with lower contention after the first one finished, so such
+    intervals do not show the throughput of all the workers. Ends are matched by columns other
+    than metric specifications, and the earliest one is used for repeated results.
+    """
+    keys = [c for c in df.columns if c not in METRIC_COLUMNS and c != "value"]
+    ends = df[df["metric"] == FIRST_WORKER_END]
+    if ends.empty:
+        raise ValueError(
+            f"no rows of {FIRST_WORKER_END} for --trim-tail (output by cpp-benchmark with "
             "`Builder::SetTimelineInterval`)"
         )
-    df = df.assign(**{TIME: pd.to_numeric(df["stat"], errors="coerce")})
-    return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
+    cutoff = "_cutoff"
+    if keys:
+        ends = ends.groupby(keys, sort=False)["value"].min().rename(cutoff).reset_index()
+        merged = timeline.merge(ends, on=keys, how="left")
+    else:
+        merged = timeline.assign(**{cutoff: ends["value"].min()})
+    if merged[cutoff].isna().any():
+        missing = merged.loc[merged[cutoff].isna(), keys].drop_duplicates()
+        raise ValueError(
+            f"no rows of {FIRST_WORKER_END} for some results:\n{missing.to_string(index=False)}"
+        )
+    # ends are rounded to milliseconds in both rows
+    merged = merged[merged[TIME] <= merged[cutoff] + 1e-9]
+    return merged.drop(columns=[cutoff])
 
 
 def apply_conditions(
@@ -869,7 +952,7 @@ def prepare_data(
     args: argparse.Namespace,
 ) -> pd.DataFrame:
     """Select results of a metric, filter them by conditions, and aggregate them by keys."""
-    df = select_metric(df, spec)
+    df = select_metric(df, spec, args.trim_tail)
     df = apply_conditions(df, args.where)
     for key in keys:
         if key not in df.columns:
@@ -1375,7 +1458,8 @@ def build_parser(
     parser.add_argument(
         "-x",
         help=f"a column for the x-axis (e.g., thread, {OP}, {PERCENTILE}, {TIME} for "
-        "timelines), or a metric in the same format as -y with --along",
+        f"timelines, {PHASE} for results of each phase), or a metric in the same format as -y "
+        "with --along",
     )
     parser.add_argument(
         "--series",
@@ -1458,6 +1542,12 @@ def build_parser(
         default=None,
         help="use a log-scale y-axis (default: only for latency distribution)",
     )
+    parser.add_argument(
+        "--trim-tail",
+        action="store_true",
+        help=f"with -x {TIME}, remove intervals after the first worker finished (i.e., with "
+        "lower contention)",
+    )
     parser.add_argument("--xmin", type=float, help="the minimum of the x-axis")
     parser.add_argument("--xmax", type=float, help="the maximum of the x-axis")
     parser.add_argument("--ymin", type=float, help="the minimum of the y-axis")
@@ -1525,6 +1615,8 @@ def parse_args(
         args.series = None
     if args.legend_only and args.series is None and args.kind == "line":
         parser.error("--legend-only requires --series for line plots")
+    if args.trim_tail and args.x != TIME:
+        parser.error(f"--trim-tail requires -x {TIME}")
     if args.along is None:
         if args.series is not None and args.series == args.x:
             parser.error("-x and --series must be different columns")
@@ -1535,7 +1627,7 @@ def parse_args(
     else:
         if args.kind != "line":
             parser.error("--along supports only line plots")
-        if args.along in (PERCENTILE, TIME):
+        if args.along in (PERCENTILE, *SPLITS):
             parser.error(f"--along cannot be '{args.along}'")
         if args.series is not None and args.series == args.along:
             parser.error("--along and --series must be different columns")

@@ -117,6 +117,8 @@ builder.SetTimelineInterval(std::chrono::milliseconds{100});
 Throughput Timeline [OPS/s]:
      0.100 s:      9,511,800.00
      0.200 s:      9,468,900.00
+  ...
+  (the first worker finished at 10.001 s)
 ```
 
 ```csv
@@ -124,13 +126,46 @@ ThroughputTimeline,Read,0.100,4765640.000000
 ThroughputTimeline,Total,0.100,9531270.000000
 LatencyTimeline(0.99),Read,0.100,933
 LatencyTimeline(0.99),Total,0.100,1073
+FirstWorkerEnd,Total,Time,10.001
 ```
 
 - The third column in CSV format is the end of each interval in seconds from the start of measurement. The last interval ends at the end of the last operation, so it may be shorter or longer than the others: if it is shorter than 10% of the interval (e.g., a fraction after a timeout that is a multiple of the interval), it is merged into the previous one because its throughput is unstable.
 - In CSV format, throughput is output for each operation (with executions in the whole benchmark) and `Total` in all the intervals, where intervals without executions have zero throughput. Latency is output for each percentile given by `Builder::SetTargetLatency` only in intervals with executions.
 - In text format, only total throughput is output.
-- Timelines in CSV format can be plotted over time by [`tools/plot`](tools/plot) with `-x time`.
+- The time when the first worker finished (i.e., ran out of operations or stopped by a timeout) is also output in seconds from the start of measurement. After that, the remaining workers run with lower contention, so throughput may rise at the end of timelines (see `Termination` in [Definitions of Measured Values](#definitions-of-measured-values)). Workers without operations are ignored.
+- Timelines in CSV format can be plotted over time by [`tools/plot`](tools/plot) with `-x time` (and results for each phase with `-x phase`), where `--trim-tail` removes intervals after the first worker finished.
 - Each worker keeps stopwatches (about 16 KiB each) for each operation type and interval, so memory usage grows with the length of benchmarks (e.g., about 100 MiB per worker for 11 operation types and 600 intervals).
+
+### Excluding Warm-up Phases
+
+If `OperationEngine::OPIter` has `GetPhase()`, which returns the phase of the next operation (i.e., `*iter`) as `size_t`, results are also output for each phase, and `Builder::SetWarmUpPhaseNum` excludes warm-up phases from overall results. `GetPhase` is called for each operation, so it should be lightweight (e.g., returning a phase cached in `operator++`, such as one given by `dbgroup::benchmark::PhaseTracker` of cpp-utility).
+
+```cpp
+class OPIter
+{
+  ...
+  auto GetPhase() const noexcept -> size_t { return phase_; }  // optional
+};
+
+builder.SetWarmUpPhaseNum(1);  // exclude phase 0 from overall results
+```
+
+```text
+Throughput by Phase [OPS/s]:
+  0 (warm-up)   :        129,598.83
+  1             :        542,108.88
+```
+
+```csv
+PhaseThroughput,Read,1,542108.884551
+PhaseThroughput,Total,1,542108.884551
+PhaseLatency(0.99),Read,1,4176
+PhaseLatency(0.99),Total,1,4176
+```
+
+- Phases [0, n) given by `Builder::SetWarmUpPhaseNum(n)` are excluded from overall throughput and latency, but results for each phase and timelines include them. `Builder::Build` throws `std::invalid_argument` if warm-up phases are given but `OPIter` has no `GetPhase`.
+- The third column in CSV format is the ID of each phase. Throughput of each phase is computed in the same way as overall throughput (see [Definitions of Measured Values](#definitions-of-measured-values)). In CSV format, throughput is output for each operation (with executions in any phase) and `Total` in all the phases, and latency is output only in phases with executions. In text format, only total throughput is output.
+- Without `GetPhase`, outputs are the same as before, and measurement has no additional overheads.
 
 ### Pinning Worker Threads
 

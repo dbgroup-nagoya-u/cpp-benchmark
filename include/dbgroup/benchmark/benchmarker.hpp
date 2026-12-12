@@ -22,7 +22,6 @@
 #include <atomic>
 #include <chrono>
 #include <cinttypes>
-#include <clocale>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -31,8 +30,10 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -50,6 +51,7 @@
 #include <dbgroup/thread/affinity.hpp>
 
 // local sources
+#include "dbgroup/benchmark/component/numeric_locale.hpp"
 #include "dbgroup/benchmark/component/worker.hpp"
 #include "dbgroup/benchmark/utility.hpp"
 
@@ -125,6 +127,8 @@ class Benchmarker
      * @return A benchmarker.
      * @throws std::invalid_argument if the number of worker threads is zero.
      * @throws std::invalid_argument if the interval of timelines is negative.
+     * @throws std::invalid_argument if warm-up phases are given but `OPIter`
+     * does not have `GetPhase`.
      */
     [[nodiscard]]
     auto
@@ -137,9 +141,12 @@ class Benchmarker
       if (timeline_interval_.count() < 0) {
         throw std::invalid_argument{"The interval of timelines must not be negative."};
       }
+      if (warm_up_phase_num_ > 0 && !PhasedOPIter<typename OperationEngine::OPIter>) {
+        throw std::invalid_argument{"Warm-up phases require OPIter::GetPhase."};
+      }
       return std::unique_ptr<Benchmarker>{new Benchmarker{
           target_, target_name_, op_engine_, thread_num_, target_latency_, timeout_in_sec_,
-          rand_seed_, affinity_, timeline_interval_, output_as_csv_, metrics_}};
+          rand_seed_, affinity_, timeline_interval_, warm_up_phase_num_, output_as_csv_, metrics_}};
     }
 
     /**
@@ -222,7 +229,8 @@ class Benchmarker
      * Intervals start when workers start measurement, and each operation is
      * counted in the interval where it starts. Throughput in each interval is
      * the number of executions divided by the length of the interval (i.e.,
-     * wall-clock throughput).
+     * wall-clock throughput). The time when the first worker finished is also
+     * output because the remaining workers run with lower contention after it.
      *
      * @param interval The length of intervals (disabled if zero, by default).
      * @return Oneself.
@@ -233,6 +241,25 @@ class Benchmarker
         -> Builder&
     {
       timeline_interval_ = interval;
+      return *this;
+    }
+
+    /**
+     * @brief Exclude warm-up phases from overall results.
+     *
+     * Phases [0, `phase_num`) given by `OPIter::GetPhase` are regarded as
+     * warm-up and excluded from overall throughput and latency, while results
+     * for each phase and timelines include them.
+     *
+     * @param phase_num The number of warm-up phases (zero by default).
+     * @return Oneself.
+     */
+    constexpr auto
+    SetWarmUpPhaseNum(                    //
+        const size_t phase_num) noexcept  //
+        -> Builder&
+    {
+      warm_up_phase_num_ = phase_num;
       return *this;
     }
 
@@ -310,6 +337,9 @@ class Benchmarker
     /// @brief The length of intervals for timelines (disabled if zero).
     std::chrono::milliseconds timeline_interval_{};
 
+    /// @brief The number of warm-up phases.
+    size_t warm_up_phase_num_{};
+
     /// @brief Additional metrics.
     std::vector<Metric> metrics_{};
   };
@@ -353,6 +383,9 @@ class Benchmarker
      *------------------------------------------------------------------------*/
     Log("...Prepare workers for benchmarking.");
     const auto& placement = PreparePlacement();
+    if (warm_up_phase_num_ > 0) {
+      Log("...Exclude warm-up phases [0, " + std::to_string(warm_up_phase_num_) + ").");
+    }
     is_running_.store(true, kRelaxed);
     ready_for_benchmarking_.store(false, kRelaxed);
     worker_cnt_.store(0, kRelaxed);
@@ -450,22 +483,22 @@ class Benchmarker
       measurements.emplace_back(metric.func());
     }
 
-    auto [timeline, end] = MergeResults(results);
-    StopWatches stop_watches{};
-    for (const auto& sws : timeline) {
-      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
-        stop_watches[op_id] += sws[op_id];
-      }
-    }
+    auto [timeline, phases, end, first_end] = MergeResults(results);
+    const auto& stop_watches = SumMeasuredPhases(phases);
 
     Log("");
     LogThroughput(stop_watches);
     Log("");
     LogLatency(stop_watches);
+    if constexpr (PhasedOPIter<typename OperationEngine::OPIter>) {
+      Log("");
+      LogPhaseThroughput(phases);
+      LogPhaseLatency(phases);
+    }
     if (timeline_interval_.count() > 0) {
       const auto& ends = ComputeIntervalEnds(timeline, end);
       Log("");
-      LogThroughputTimeline(timeline, ends, stop_watches);
+      LogThroughputTimeline(timeline, ends, first_end);
       LogLatencyTimeline(timeline, ends);
     }
     LogMetrics(measurements);
@@ -488,6 +521,23 @@ class Benchmarker
   /*##########################################################################*
    * Internal types
    *##########################################################################*/
+
+  /**
+   * @brief Results of all the workers.
+   */
+  struct MergedResults {
+    /// @brief Stopwatches for each interval (including all the phases).
+    std::deque<StopWatches> timeline{};
+
+    /// @brief Stopwatches for each phase.
+    std::map<size_t, StopWatches> phases{};
+
+    /// @brief The end time of the last operation.
+    Clock_t::time_point end{};
+
+    /// @brief The time when the first worker finished (the maximum if none).
+    Clock_t::time_point first_end{Clock_t::time_point::max()};
+  };
 
   /**
    * @brief An additional metric registered by a builder.
@@ -519,6 +569,7 @@ class Benchmarker
    * @param rand_seed A base random seed.
    * @param affinity An affinity policy for pinning worker threads.
    * @param timeline_interval The length of intervals for timelines.
+   * @param warm_up_phase_num The number of warm-up phases.
    * @param output_as_csv A flag to output benchmarking results as CSV or TEXT.
    * @param metrics Additional metrics.
    */
@@ -532,6 +583,7 @@ class Benchmarker
       const size_t rand_seed,
       const AffinityPolicy affinity,
       const std::chrono::milliseconds timeline_interval,
+      const size_t warm_up_phase_num,
       const bool output_as_csv,
       std::vector<Metric> metrics)
       : target_{target}
@@ -543,6 +595,7 @@ class Benchmarker
       , timeout_in_sec_{timeout_in_sec}
       , affinity_{affinity}
       , timeline_interval_{timeline_interval}
+      , warm_up_phase_num_{warm_up_phase_num}
       , output_as_csv_{output_as_csv}
       , metrics_{std::move(metrics)}
   {
@@ -637,7 +690,7 @@ class Benchmarker
   }
 
   /**
-   * @brief Merge results of workers for each interval.
+   * @brief Merge results of workers for each interval and phase.
    *
    * @param results Results of workers (cleared to release memory).
    * @return Merged results.
@@ -646,23 +699,48 @@ class Benchmarker
   static auto
   MergeResults(                            //
       std::vector<WorkerResult>& results)  //
-      -> WorkerResult
+      -> MergedResults
   {
-    auto merged = std::move(results[0]);
-    for (size_t i = 1; i < results.size(); ++i) {
-      auto& [timeline, end] = results[i];
-      if (merged.timeline.size() < timeline.size()) {
-        merged.timeline.resize(timeline.size());
-      }
-      for (size_t k = 0; k < timeline.size(); ++k) {
+    MergedResults merged{};
+    for (auto& [segments, end] : results) {
+      for (const auto& [interval, phase, sws] : segments) {
+        if (merged.timeline.size() <= interval) {
+          merged.timeline.resize(interval + 1);
+        }
+        auto& timeline_sws = merged.timeline[interval];
+        auto& phase_sws = merged.phases[phase];
         for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
-          merged.timeline[k][op_id] += timeline[k][op_id];
+          timeline_sws[op_id] += sws[op_id];
+          phase_sws[op_id] += sws[op_id];
         }
       }
       merged.end = std::max(merged.end, end);
-      timeline = {};  // release memory
+      if (end != Clock_t::time_point{}) {  // ignore workers without operations
+        merged.first_end = std::min(merged.first_end, end);
+      }
+      segments = {};  // release memory
     }
     return merged;
+  }
+
+  /**
+   * @param phases Stopwatches for each phase.
+   * @return Stopwatches summed over phases other than warm-up ones.
+   */
+  [[nodiscard]]
+  auto
+  SumMeasuredPhases(                                      //
+      const std::map<size_t, StopWatches>& phases) const  //
+      -> StopWatches
+  {
+    StopWatches sum{};
+    for (const auto& [phase, sws] : phases) {
+      if (phase < warm_up_phase_num_) continue;
+      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+        sum[op_id] += sws[op_id];
+      }
+    }
+    return sum;
   }
 
   /**
@@ -711,6 +789,29 @@ class Benchmarker
   }
 
   /**
+   * @param results Stopwatches for each phase or interval.
+   * @return The IDs of operations executed in any phase or interval.
+   */
+  [[nodiscard]]
+  static auto
+  ExecutedOPs(                                       //
+      const std::ranges::input_range auto& results)  //
+      -> std::vector<size_t>
+  {
+    std::vector<size_t> ops{};
+    for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+      if (std::ranges::any_of(
+              results, [op_id](const StopWatches& sws) { return static_cast<bool>(sws[op_id]); })) {
+        ops.emplace_back(op_id);
+      }
+    }
+    return ops;
+  }
+
+  // printf is used for outputs with thousands separators
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+
+  /**
    * @brief Compute a throughput score and output it to stdout.
    *
    * @param results benchmarking results.
@@ -730,7 +831,6 @@ class Benchmarker
     //   }
     // };
 
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     constexpr auto* kOutFormat = "  %-10s: %'17.2f\n";
     constexpr auto* kCsvFormat = "Throughput,%s,Avg,%f\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
@@ -743,17 +843,9 @@ class Benchmarker
         printf(kOutFormat, cstr, throughput);
       }
     };
-    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
     // use thousands separators only for outputs in text
-    std::string orig_locale{};
-    if (!output_as_csv_) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
-        orig_locale = cur;
-      }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
-    }
+    const component::NumericLocale locale{!output_as_csv_};
 
     Log("Throughput [OPS/s]:");
     StopWatch total{};
@@ -767,10 +859,6 @@ class Benchmarker
     }
     if (total) {
       output(total, "Total");
-    }
-
-    if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
     }
   }
 
@@ -798,7 +886,6 @@ class Benchmarker
     //   }
     // };
 
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     constexpr auto* kOutFormat = "    %6.2f: %'15zu\n";
     constexpr auto* kCsvFormat = "Latency,%s,%g,%zu\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
@@ -812,17 +899,9 @@ class Benchmarker
         }
       }
     };
-    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
     // use thousands separators only for outputs in text
-    std::string orig_locale{};
-    if (!output_as_csv_) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
-        orig_locale = cur;
-      }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
-    }
+    const component::NumericLocale locale{!output_as_csv_};
 
     Log("Percentile Latency [ns]:");
     StopWatch total{};
@@ -837,9 +916,78 @@ class Benchmarker
     if (total) {
       output(total, "Total");
     }
+  }
 
-    if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
+  /**
+   * @brief Output throughput for each phase to stdout.
+   *
+   * In text format, only total throughput is output.
+   *
+   * @param phases Stopwatches for each phase.
+   */
+  void
+  LogPhaseThroughput(  //
+      const std::map<size_t, StopWatches>& phases) const
+  {
+    constexpr auto* kOutFormat = "  %-14s: %'17.2f\n";
+    constexpr auto* kCsvFormat = "PhaseThroughput,%s,%zu,%f\n";
+
+    // use thousands separators only for outputs in text
+    const component::NumericLocale locale{!output_as_csv_};
+
+    const auto& executed = ExecutedOPs(std::views::values(phases));
+    Log("Throughput by Phase [OPS/s]:");
+    for (const auto& [phase, sws] : phases) {
+      StopWatch total{};
+      for (const auto op_id : executed) {
+        total += sws[op_id];
+        if (output_as_csv_) {
+          const std::string tn{OperationEngine::EnumToString(static_cast<OPType>(op_id))};
+          printf(kCsvFormat, tn.c_str(), phase, sws[op_id] ? GetThroughput(sws[op_id]) : 0.0);
+        }
+      }
+      const auto throughput = total ? GetThroughput(total) : 0.0;
+      if (output_as_csv_) {
+        printf(kCsvFormat, "Total", phase, throughput);
+      } else {
+        const auto label = std::to_string(phase) + (phase < warm_up_phase_num_ ? " (warm-up)" : "");
+        printf(kOutFormat, label.c_str(), throughput);
+      }
+    }
+  }
+
+  /**
+   * @brief Output percentile latency for each phase to stdout in CSV.
+   *
+   * Phases without executions of an operation are skipped.
+   *
+   * @param phases Stopwatches for each phase.
+   */
+  void
+  LogPhaseLatency(  //
+      const std::map<size_t, StopWatches>& phases) const
+  {
+    if (!output_as_csv_) return;
+
+    constexpr auto* kCsvFormat = "PhaseLatency(%g),%s,%zu,%zu\n";
+    auto output = [&](const StopWatch& sw, const std::string& type_name, const size_t phase) {
+      for (const auto& q : target_latency_) {
+        printf(kCsvFormat, q, type_name.c_str(), phase, sw.Quantile(q));
+      }
+    };
+
+    for (const auto& [phase, sws] : phases) {
+      StopWatch total{};
+      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+        const auto& sw = sws[op_id];
+        if (!sw) continue;
+
+        output(sw, std::string{OperationEngine::EnumToString(static_cast<OPType>(op_id))}, phase);
+        total += sw;
+      }
+      if (total) {
+        output(total, "Total", phase);
+      }
     }
   }
 
@@ -850,58 +998,50 @@ class Benchmarker
    *
    * @param timeline Stopwatches for each interval.
    * @param ends The end of each interval in seconds from the start.
-   * @param stop_watches Overall stopwatches for selecting operation types.
+   * @param first_end The time when the first worker finished.
    */
   void
   LogThroughputTimeline(  //
       const std::deque<StopWatches>& timeline,
       const std::vector<double>& ends,
-      const StopWatches& stop_watches) const
+      const Clock_t::time_point first_end) const
   {
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     constexpr auto* kOutFormat = "  %8.3f s: %'17.2f\n";
     constexpr auto* kCsvFormat = "ThroughputTimeline,%s,%.3f,%f\n";
-    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+    constexpr auto* kOutEndFormat = "  (the first worker finished at %.3f s)\n";
+    constexpr auto* kCsvEndFormat = "FirstWorkerEnd,Total,Time,%.3f\n";
 
     // use thousands separators only for outputs in text
-    std::string orig_locale{};
-    if (!output_as_csv_) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
-        orig_locale = cur;
-      }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
-    }
+    const component::NumericLocale locale{!output_as_csv_};
 
+    const auto& executed = ExecutedOPs(timeline);
     Log("Throughput Timeline [OPS/s]:");
     double prev = 0.0;
     for (size_t k = 0; k < timeline.size(); ++k) {
       const auto len = ends[k] - prev;
       prev = ends[k];
       size_t total = 0;
-      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
-        if (!stop_watches[op_id]) continue;
-
+      for (const auto op_id : executed) {
         const auto exec_num = timeline[k][op_id].GetExecNum();
         total += exec_num;
         if (output_as_csv_) {
           const std::string tn{OperationEngine::EnumToString(static_cast<OPType>(op_id))};
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
           printf(kCsvFormat, tn.c_str(), ends[k], static_cast<double>(exec_num) / len);
         }
       }
       const auto throughput = static_cast<double>(total) / len;
-      // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
       if (output_as_csv_) {
         printf(kCsvFormat, "Total", ends[k], throughput);
       } else {
         printf(kOutFormat, ends[k], throughput);
       }
-      // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     }
 
-    if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
+    // the end of intervals where all the workers were running
+    if (first_end != Clock_t::time_point::max()) {
+      using Sec = std::chrono::duration<double>;
+      const auto sec = std::chrono::duration_cast<Sec>(first_end - start_time_).count();
+      printf(output_as_csv_ ? kCsvEndFormat : kOutEndFormat, sec);
     }
   }
 
@@ -923,7 +1063,6 @@ class Benchmarker
     constexpr auto* kCsvFormat = "LatencyTimeline(%g),%s,%.3f,%zu\n";
     auto output = [&](const StopWatch& sw, const std::string& type_name, const double end) {
       for (const auto& q : target_latency_) {
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
         printf(kCsvFormat, q, type_name.c_str(), end, sw.Quantile(q));
       }
     };
@@ -952,7 +1091,6 @@ class Benchmarker
   LogMetrics(  //
       const std::vector<std::vector<Measurement>>& measurements) const
   {
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
     constexpr auto* kOutUIntFormat = "  %-10s: %'17" PRIu64 "\n";
     constexpr auto* kOutFloatFormat = "  %-10s: %'17.2f\n";
     constexpr auto* kCsvUIntFormat = "%s,%s,%s,%" PRIu64 "\n";
@@ -973,17 +1111,9 @@ class Benchmarker
         }
       }
     };
-    // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
     // use thousands separators only for outputs in text
-    std::string orig_locale{};
-    if (!output_as_csv_) {
-      // NOLINTNEXTLINE(concurrency-mt-unsafe)
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {
-        orig_locale = cur;
-      }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
-    }
+    const component::NumericLocale locale{!output_as_csv_};
 
     for (size_t i = 0; i < metrics_.size(); ++i) {
       const auto& [name, unit, func] = metrics_[i];
@@ -1007,10 +1137,6 @@ class Benchmarker
         output(name, label, m);
       }
     }
-
-    if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
-    }
   }
 
   /**
@@ -1026,6 +1152,8 @@ class Benchmarker
       std::cout << message << "\n";
     }
   }
+
+  // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
   /*##########################################################################*
    * Internal member variables
@@ -1066,6 +1194,9 @@ class Benchmarker
 
   /// @brief The length of intervals for timelines (disabled if zero).
   const std::chrono::nanoseconds timeline_interval_{};
+
+  /// @brief The number of warm-up phases.
+  const size_t warm_up_phase_num_{};
 
   /// @brief The start time of measurement.
   Clock_t::time_point start_time_{};

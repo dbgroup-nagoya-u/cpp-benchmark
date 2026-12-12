@@ -364,15 +364,15 @@ TEST_F(TimelineFixture, WorkerRecordsOperationsInEachInterval)
     const auto write_num = sum[::dbgroup::example::OperationEngine::kWrite].GetExecNum();
     EXPECT_EQ(read_num + write_num, target.GetExecNum());
 
-    ASSERT_GE(result.timeline.size(), 2UL);
-    const auto last = static_cast<int64_t>(result.timeline.size()) - 1;
+    ASSERT_GE(result.segments.size(), 2UL);
+    const auto last = static_cast<int64_t>(result.segments.back().interval);
     EXPECT_GE(result.end, base + last * kInterval);
     EXPECT_LT(result.end, base + (last + 1) * kInterval);
   }
 
   size_t exec_num = 0;
-  for (const auto& sws : result.timeline) {
-    for (const auto& sw : sws) {
+  for (const auto& seg : result.segments) {
+    for (const auto& sw : seg.sws) {
       exec_num += sw.GetExecNum();
     }
   }
@@ -407,6 +407,32 @@ TEST_F(TimelineFixture, ThroughputTimelineCoversWholeExecutionsInCSV)
   const auto active_num = std::ranges::count_if(totals, [](const Row& r) { return r.value > 0.0; });
   EXPECT_EQ(ExtractRows(out, "LatencyTimeline(0.99)", "Total").size(),
             static_cast<size_t>(active_num));
+}
+
+TEST_F(TimelineFixture, FirstWorkerEndIsOutputInCSV)
+{
+  CountingTarget target{};
+  const auto& out = RunAndCapture(target, kInterval, true);
+
+  const auto& totals = ExtractRows(out, "ThroughputTimeline", "Total");
+  const auto& ends = ExtractRows(out, "FirstWorkerEnd", "Total");
+  ASSERT_FALSE(totals.empty());
+  ASSERT_EQ(ends.size(), 1UL);
+  EXPECT_EQ(ends.front().stat, "Time");
+  EXPECT_GT(ends.front().value, 0.0);
+  EXPECT_LE(ends.front().value, std::stod(totals.back().stat));
+}
+
+TEST_F(TimelineFixture, FirstWorkerEndIsLastEndWithSingleWorker)
+{
+  CountingTarget target{};
+  const auto& out = RunAndCapture(target, kInterval, true, 1);
+
+  const auto& totals = ExtractRows(out, "ThroughputTimeline", "Total");
+  const auto& ends = ExtractRows(out, "FirstWorkerEnd", "Total");
+  ASSERT_FALSE(totals.empty());
+  ASSERT_EQ(ends.size(), 1UL);
+  EXPECT_DOUBLE_EQ(ends.front().value, std::stod(totals.back().stat));
 }
 
 TEST_F(TimelineFixture, ShortLastIntervalIsMergedIntoPreviousOne)
@@ -451,6 +477,7 @@ TEST_F(TimelineFixture, TotalThroughputTimelineIsOutputBeforeFinishInText)
   ASSERT_NE(finish, std::string::npos);
   EXPECT_LT(latency, timeline);
   EXPECT_LT(timeline, finish);
+  EXPECT_NE(out.find("  (the first worker finished at "), std::string::npos);
 }
 
 TEST_F(TimelineFixture, NegativeIntervalIsRejected)

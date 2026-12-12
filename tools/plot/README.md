@@ -8,7 +8,7 @@
 - [Basic Usage](#basic-usage)
     - [Throughput](#throughput)
     - [Latency](#latency)
-    - [Timelines](#timelines)
+    - [Timelines and Phases](#timelines-and-phases)
     - [Metrics on Both Axes](#metrics-on-both-axes)
     - [Sharing Legends among Figures](#sharing-legends-among-figures)
 - [Outputting Figures at Once](#outputting-figures-at-once)
@@ -42,9 +42,12 @@ Each row of input CSV files (without headers) ends with four columns output by c
 | `Latency`                     | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
 | `ThroughputTimeline`          | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ops/s   |
 | `LatencyTimeline(<quantile>)` | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ns      |
+| `FirstWorkerEnd`              | `Total`                                | `Time`                        | s       |
+| `PhaseThroughput`             | an operation (e.g., `Read`) or `Total` | the ID of a phase             | ops/s   |
+| `PhaseLatency(<quantile>)`    | an operation (e.g., `Read`) or `Total` | the ID of a phase             | ns      |
 | others                        | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
 
-Rows of timelines are output with `Builder::SetTimelineInterval` and plotted with `-x time` (see [Timelines](#timelines)).
+Rows of timelines are output with `Builder::SetTimelineInterval`, and those of phases with `OPIter::GetPhase`; they are plotted with `-x time` and `-x phase`, respectively (see [Timelines and Phases](#timelines-and-phases)).
 
 Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
 
@@ -104,7 +107,7 @@ Metrics for `-y`:
 - `throughput[:OP]`: throughput of `OP` (default: `Total`).
 - `latency[:OP]:QUANTILE`: latency at a quantile (e.g., `latency:0.999`).
 - `latency[:OP]`: latency distribution with `-x percentile` or `--kind box`.
-- `throughput[:OP]` and `latency[:OP]:QUANTILE` with `-x time`: timelines (see [Timelines](#timelines)).
+- `throughput[:OP]` and `latency[:OP]:QUANTILE` with `-x time` or `-x phase`: timelines or results of each phase (see [Timelines and Phases](#timelines-and-phases)).
 - Metrics defined by a profile (e.g., `memory[:Used|Allocated]`).
 
 Figures are output as SVG files by default; use `--format pdf` for PDF files. The extension of the format is appended to `-o` unless it already has one (e.g., `-o throughput` gives `throughput.svg`), and an output path with the extension of another format is reported as an error.
@@ -164,7 +167,7 @@ cpp-benchmark-plot results.csv -o latency_box_op \
   --where thread=8 skew=1.0 op=Read,Update
 ```
 
-### Timelines
+### Timelines and Phases
 
 Results with timelines (measured with `Builder::SetTimelineInterval`) are plotted over time by `-x time`, a pseudo column of the end of each interval in seconds. `-y` accepts `throughput[:OP]` and `latency[:OP]:QUANTILE` (quantiles given by `Builder::SetTargetLatency`).
 
@@ -183,6 +186,23 @@ cpp-benchmark-plot results.csv -o throughput_time_op \
 - Timelines support only line plots, and markers are thinned out so that each line has at most `--max-xticks` markers.
 - Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
 - The x-axis starts at zero, and CSV files must not have a column named `time`.
+- `--trim-tail` removes intervals that end after the first worker finished (given by `FirstWorkerEnd` rows), because the remaining workers run with lower contention and their throughput may rise. The time is matched by columns in `--columns` (e.g., `impl` and `thread`), and the earliest one is used for repeated results.
+
+```bash
+# throughput over time while all the workers are running
+cpp-benchmark-plot results.csv -o throughput_time_trimmed \
+  -y throughput -x time --trim-tail \
+  --where thread=8 skew=1.0
+```
+
+Results of each phase (output if `OPIter` has `GetPhase`) are plotted by `-x phase`, a pseudo column of the ID of each phase, in the same way as timelines. They support line and bar plots, and CSV files must not have a column named `phase`.
+
+```bash
+# throughput of each operation in each phase
+cpp-benchmark-plot results.csv -o throughput_phase \
+  -y throughput -x phase --series op --kind bar \
+  --where impl=b-tree thread=8 skew=1.0
+```
 
 ### Metrics on Both Axes
 

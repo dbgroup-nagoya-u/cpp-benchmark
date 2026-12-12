@@ -60,6 +60,21 @@ concept OPIterClass = requires(T& x) {
 };
 
 /**
+ * @brief A concept for representing operation iterators with phases.
+ *
+ * `GetPhase` returns the phase of the next operation (i.e., `*x`). It is called
+ * for each operation, so it should be lightweight (e.g., returning a cached
+ * phase updated in `operator++`).
+ *
+ * @tparam T A class for representing operation iterators.
+ */
+template <class T>
+concept PhasedOPIter = requires(T& x) {
+  // public APIs
+  { x.GetPhase() } -> std::convertible_to<size_t>;
+};
+
+/**
  * @brief A concept for representing operation generators.
  *
  * @tparam T A target class.

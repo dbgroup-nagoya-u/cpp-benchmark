@@ -18,6 +18,7 @@
 #define DBGROUP_BENCHMARK_COMPONENT_WORKER_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -28,6 +29,9 @@
 // our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
 #include <dbgroup/constants.hpp>
+
+// local sources
+#include "dbgroup/benchmark/utility.hpp"
 
 namespace dbgroup::benchmark::component
 {
@@ -48,6 +52,7 @@ class Worker
    *##########################################################################*/
 
   using OPType = OperationEngine::OPType;
+  using OPIter = OperationEngine::OPIter;
   using Clock_t = StopWatch::Clock_t;
 
  public:
@@ -59,11 +64,26 @@ class Worker
   using StopWatches = std::array<StopWatch, OPType::kTotalNum>;
 
   /**
+   * @brief Measurement results in an interval and a phase.
+   */
+  struct Segment {
+    /// @brief The ID of an interval (always zero if timelines are disabled).
+    size_t interval{};
+
+    /// @brief The ID of a phase (always zero without `OPIter::GetPhase`).
+    size_t phase{};
+
+    /// @brief Stopwatches for each operation type.
+    StopWatches sws{};
+  };
+
+  /**
    * @brief Measurement results of a worker.
    */
   struct Result {
-    /// @brief Stopwatches for each interval (only one if timelines are disabled).
-    std::deque<StopWatches> timeline{};
+    /// @brief Results in ascending order of intervals, which are split when
+    /// phases change.
+    std::deque<Segment> segments{};
 
     /// @brief The end time of the last operation (the epoch if none).
     Clock_t::time_point end{};
@@ -120,7 +140,8 @@ class Worker
    * If `interval` is positive, results are recorded for each interval of
    * [`base` + k * `interval`, `base` + (k + 1) * `interval`). Each operation is
    * recorded in the interval where the previous operation of this worker ended
-   * (i.e., where the operation started).
+   * (i.e., where the operation started). If `OPIter` has `GetPhase`, results
+   * are also split by phases.
    *
    * @param base The start time of the first interval.
    * @param interval The length of intervals (disabled if zero).
@@ -133,8 +154,14 @@ class Worker
     interval_ = interval;
     next_boundary_ = (interval_.count() > 0) ? base + interval_ : Clock_t::time_point::max();
 
-    auto* cur = &result_.timeline.back();
+    auto* cur = &result_.segments.back().sws;
     for (; iter_ && is_running_.load(kRelaxed); ++iter_) [[likely]] {
+      if constexpr (PhasedOPIter<OPIter>) {
+        if (const size_t phase = iter_.GetPhase(); phase != phase_) [[unlikely]] {
+          phase_ = phase;
+          cur = AddSegment();
+        }
+      }
       const auto& [type, op] = *iter_;
       auto& sw = (*cur)[type];
       sw.Start();
@@ -155,16 +182,17 @@ class Worker
       -> StopWatches
   {
     StopWatches sum{};
-    for (const auto& sws : result_.timeline) {
+    for (const auto& seg : result_.segments) {
       for (size_t i = 0; i < OPType::kTotalNum; ++i) {
-        sum[i] += sws[i];
+        sum[i] += seg.sws[i];
       }
     }
     return sum;
   }
 
   /**
-   * @return Measurement results for each interval (moved from this worker).
+   * @return Measurement results for each interval and phase (moved from this
+   * worker).
    */
   [[nodiscard]]
   auto
@@ -189,10 +217,28 @@ class Worker
       -> StopWatches*
   {
     while (result_.end >= next_boundary_) {
-      result_.timeline.emplace_back();
+      result_.segments.emplace_back(++interval_id_, phase_);
       next_boundary_ += interval_;
     }
-    return &result_.timeline.back();
+    return &result_.segments.back().sws;
+  }
+
+  /**
+   * @brief Start a segment for the current phase in the current interval.
+   *
+   * @return Stopwatches for the new segment.
+   */
+  auto
+  AddSegment()  //
+      -> StopWatches*
+  {
+    auto& last = result_.segments.back();
+    if (std::ranges::none_of(last.sws, [](const StopWatch& sw) { return static_cast<bool>(sw); })) {
+      last.phase = phase_;  // reuse an empty segment
+    } else {
+      result_.segments.emplace_back(interval_id_, phase_);
+    }
+    return &result_.segments.back().sws;
   }
 
   /*##########################################################################*
@@ -212,7 +258,13 @@ class Worker
   OperationEngine::OPIter iter_{};
 
   /// @brief Measurement results.
-  Result result_{std::deque<StopWatches>(1), {}};
+  Result result_{std::deque<Segment>(1), {}};
+
+  /// @brief The ID of the current interval.
+  size_t interval_id_{};
+
+  /// @brief The ID of the current phase.
+  size_t phase_{};
 
   /// @brief The length of intervals (zero if timelines are disabled).
   std::chrono::nanoseconds interval_{};
