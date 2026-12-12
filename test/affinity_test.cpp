@@ -24,7 +24,9 @@
 
 // external libraries
 #include <gtest/gtest.h>
+#ifdef __linux__
 #include <sched.h>
+#endif
 
 // our libraries
 #include <dbgroup/thread/affinity.hpp>
@@ -50,15 +52,35 @@ constexpr size_t kThreadNum = DBGROUP_TEST_THREAD_NUM;
 constexpr size_t kOpNum = 10'000;
 
 /**
- * @return The number of logical CPUs allowed for the current thread.
+ * @return The number of logical CPUs allowed for the current thread (zero if
+ * unavailable, e.g., on macOS).
  */
 auto
 CountAllowedCPUs()  //
     -> size_t
 {
+#ifdef __linux__
   cpu_set_t set{};
   if (sched_getaffinity(0, sizeof(set), &set) != 0) return 0;
   return static_cast<size_t>(CPU_COUNT(&set));
+#else
+  return 0;
+#endif
+}
+
+/**
+ * @return The ID of the logical CPU running the current thread (negative if
+ * unavailable, e.g., on macOS).
+ */
+auto
+CurrentCPU()  //
+    -> int
+{
+#ifdef __linux__
+  return sched_getcpu();
+#else
+  return -1;
+#endif
 }
 
 /**
@@ -124,7 +146,7 @@ class AffinityRecorder
   SetUpForWorker()
   {
     const auto allowed_num = CountAllowedCPUs();
-    const auto cpu = sched_getcpu();
+    const auto cpu = CurrentCPU();
     const std::lock_guard lock{mtx_};
     allowed_nums_.emplace_back(allowed_num);
     if (cpu >= 0) {
