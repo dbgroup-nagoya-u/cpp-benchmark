@@ -1,0 +1,322 @@
+# cpp-benchmark-plot
+
+`cpp-benchmark-plot` converts results of benchmarks with cpp-benchmark in CSV format into SVG or PDF figures for slides and papers.
+
+- [Installation](#installation)
+- [Input CSV Files](#input-csv-files)
+- [Profiles for Benchmarks](#profiles-for-benchmarks)
+- [Basic Usage](#basic-usage)
+    - [Throughput](#throughput)
+    - [Latency](#latency)
+    - [Timelines and Phases](#timelines-and-phases)
+    - [Metrics on Both Axes](#metrics-on-both-axes)
+    - [Sharing Legends among Figures](#sharing-legends-among-figures)
+- [Outputting Figures at Once](#outputting-figures-at-once)
+- [Display Names](#display-names)
+- [Figure Styles](#figure-styles)
+- [Development](#development)
+
+## Installation
+
+Install this directory as a Python package (Python 3.10 or later). For example, add it to `Pipfile` of a benchmark with [pipenv](https://pipenv.pypa.io/), fixing the version by a commit hash as `GIT_TAG` in CMake.
+
+```toml
+[packages]
+cpp-benchmark-plot = {git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", ref = "<commit_hash>", subdirectory = "tools/plot"}
+```
+
+The package provides the `cpp-benchmark-plot` command and the `cpp_benchmark_plot` module, whose `main` runs the command with settings specific to a benchmark (see [Profiles for Benchmarks](#profiles-for-benchmarks)).
+
+```bash
+pipenv install
+pipenv run cpp-benchmark-plot --help
+```
+
+## Input CSV Files
+
+Each row of input CSV files (without headers) ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads).
+
+| `metric`                      | `op`                                   | `stat`                        | `value` |
+| ----------------------------- | -------------------------------------- | ----------------------------- | ------- |
+| `Throughput`                  | an operation (e.g., `Read`) or `Total` | `Avg`                         | ops/s   |
+| `Latency`                     | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
+| `ThroughputTimeline`          | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ops/s   |
+| `LatencyTimeline(<quantile>)` | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ns      |
+| `FirstWorkerEnd`              | `Total`                                | `Time`                        | s       |
+| `PhaseThroughput`             | an operation (e.g., `Read`) or `Total` | the ID of a phase             | ops/s   |
+| `PhaseLatency(<quantile>)`    | an operation (e.g., `Read`) or `Total` | the ID of a phase             | ns      |
+| others                        | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
+
+Rows of timelines are output with `Builder::SetTimelineInterval`, and those of phases with `OPIter::GetPhase`; they are plotted with `-x time` and `-x phase`, respectively (see [Timelines and Phases](#timelines-and-phases)).
+
+Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
+
+Give names of the prepended columns by `--columns` (e.g., `--columns impl,thread,skew`) or a profile. `--columns` also accepts names of all the columns. Results without prepended columns are accepted as they are.
+
+## Profiles for Benchmarks
+
+A wrapper script of each benchmark gives a profile to `main` to define its columns, axis labels, and additional metrics, so that users need not specify them for each figure.
+
+```python
+import sys
+
+from cpp_benchmark_plot import Metric, Profile, main
+
+PROFILE = Profile(
+    description=__doc__,  # the help of the wrapper script (`%(prog)s` gives its name)
+    column_prefixes=[  # chosen by the number of columns in CSV files
+        ["impl", "thread"],
+        ["skew", "impl", "thread"],
+    ],
+    series="impl",  # the default of `--series`
+    axis_labels={"impl": "Implementation", "thread": "Number of threads", "skew": "Skew"},
+    metrics=[  # metrics output by the benchmark in addition to throughput and latency
+        Metric(
+            "Memory",  # a value in the `metric` column (`-y memory` in lowercase)
+            "Total",  # a value in the `stat` column
+            "bytes",  # units: ops, time, or bytes
+            default_op="Used",  # an operation if `-y` omits it (default: Total)
+            op_hint="Used|Allocated",  # operations in the help
+            labels={None: "Memory", "Used": "Memory usage"},  # axis labels for operations
+        ),
+    ],
+)
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], PROFILE))
+```
+
+- `column_prefixes` lists layouts of the prepended columns, which must differ in the number of columns.
+- An axis label of a metric is `labels[OP]` if given, the name of the metric if `OP` is `Total` or used as a key column (`None`), and `<OP> <name in lowercase>` otherwise (e.g., `Allocated memory`).
+
+## Basic Usage
+
+The following examples assume that columns `impl`, `thread`, and `skew` are prepended to results and named by a profile (or `--columns`).
+
+Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. Repeated results are averaged (see `--agg`).
+
+```bash
+# throughput over the number of threads
+cpp-benchmark-plot results.csv -o throughput \
+  -y throughput -x thread \
+  --where skew=1.0
+```
+
+Metrics for `-y`:
+
+- `throughput[:OP]`: throughput of `OP` (default: `Total`).
+- `latency[:OP]:QUANTILE`: latency at a quantile (e.g., `latency:0.999`).
+- `latency[:OP]`: latency distribution with `-x percentile` or `--kind box`.
+- `throughput[:OP]` and `latency[:OP]:QUANTILE` with `-x time` or `-x phase`: timelines or results of each phase (see [Timelines and Phases](#timelines-and-phases)).
+- Metrics defined by a profile (e.g., `memory[:Used|Allocated]`).
+
+Figures are output as SVG files by default; use `--format pdf` for PDF files. The extension of the format is appended to `-o` unless it already has one (e.g., `-o throughput` gives `throughput.svg`), and an output path with the extension of another format is reported as an error.
+
+If some columns other than `-x` and `--series` still have multiple values, the command reports them; fix them by `--where` (e.g., `--where impl=b-tree,yakushima thread=8`).
+
+### Throughput
+
+```bash
+# throughput over the number of threads on a log2-scale x-axis
+cpp-benchmark-plot results.csv -o throughput_logx \
+  -y throughput -x thread --logx \
+  --where skew=1.0
+
+# update throughput over the number of threads
+cpp-benchmark-plot results.csv -o throughput_update \
+  -y throughput:Update -x thread \
+  --where skew=1.0
+
+# throughput over skew parameters
+cpp-benchmark-plot results.csv -o throughput_skew \
+  -y throughput -x skew \
+  --where thread=8
+```
+
+### Latency
+
+```bash
+# P99 latency of read operations over skew parameters
+cpp-benchmark-plot results.csv -o p99_read \
+  -y latency:Read:0.99 -x skew \
+  --where thread=8
+
+# latency distribution of update operations
+cpp-benchmark-plot results.csv -o latency_dist \
+  -y latency:Update -x percentile \
+  --where thread=8 skew=1.0
+```
+
+#### Box Plots
+
+Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`).
+
+```bash
+# box plots of update latency
+cpp-benchmark-plot results.csv -o latency_box \
+  --kind box -y latency:Update -x impl --series none \
+  --where thread=8 skew=1.0
+```
+
+To compare operations in one figure, use `op` as `-x` or `--series` and omit `OP` in `-y` (e.g., `--kind box -y latency -x op`). Select operations by `--where op=...`, which also fixes their order on the x-axis; otherwise, they appear in order of the input files (including `Total`).
+
+```bash
+# latency box plots for each operation (listed in order of `--where op=...`)
+cpp-benchmark-plot results.csv -o latency_box_op \
+  --kind box -y latency -x op \
+  --where thread=8 skew=1.0 op=Read,Update
+```
+
+### Timelines and Phases
+
+Results with timelines (measured with `Builder::SetTimelineInterval`) are plotted over time by `-x time`, a pseudo column of the end of each interval in seconds. `-y` accepts `throughput[:OP]` and `latency[:OP]:QUANTILE` (quantiles given by `Builder::SetTargetLatency`).
+
+```bash
+# throughput of each implementation over time
+cpp-benchmark-plot results.csv -o throughput_time \
+  -y throughput -x time \
+  --where thread=8 skew=1.0
+
+# throughput of each operation over time
+cpp-benchmark-plot results.csv -o throughput_time_op \
+  -y throughput -x time --series op \
+  --where impl=b-tree thread=8 skew=1.0
+```
+
+- Timelines support only line plots, and markers are thinned out so that each line has at most `--max-xticks` markers.
+- Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
+- The x-axis starts at zero, and CSV files must not have a column named `time`.
+- `--trim-tail` removes intervals that end after the first worker finished (given by `FirstWorkerEnd` rows), because the remaining workers run with lower contention and their throughput may rise. The time is matched by columns in `--columns` (e.g., `impl` and `thread`), and the earliest one is used for repeated results.
+
+```bash
+# throughput over time while all the workers are running
+cpp-benchmark-plot results.csv -o throughput_time_trimmed \
+  -y throughput -x time --trim-tail \
+  --where thread=8 skew=1.0
+```
+
+Results of each phase (output if `OPIter` has `GetPhase`) are plotted by `-x phase`, a pseudo column of the ID of each phase, in the same way as timelines. They support line and bar plots, and CSV files must not have a column named `phase`.
+
+```bash
+# throughput of each operation in each phase
+cpp-benchmark-plot results.csv -o throughput_phase \
+  -y throughput -x phase --series op --kind bar \
+  --where impl=b-tree thread=8 skew=1.0
+```
+
+### Metrics on Both Axes
+
+To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values beside the points. With `--along`, `--logx` uses a log10-scale x-axis. Missing throughput (i.e., operations not executed) is regarded as zero.
+
+```bash
+# read/update throughput of each implementation over the number of threads
+cpp-benchmark-plot results.csv -o rw_throughput \
+  -x throughput:Read -y throughput:Update --along thread --annotate \
+  --where skew=1.0
+```
+
+### Sharing Legends among Figures
+
+Output figures without legends and a legend in one row separately, and then arrange them in a paper or slides. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
+
+```bash
+# figures without legends
+cpp-benchmark-plot results.csv -o throughput \
+  -y throughput -x thread --legend none \
+  --where skew=1.0
+
+# only a legend in one row
+cpp-benchmark-plot results.csv -o legend \
+  -y throughput -x thread --legend-only \
+  --where skew=1.0
+```
+
+## Outputting Figures at Once
+
+A YAML file given by `--config` lists figures to output them at once (e.g., after measuring performance again). Each key is an option name without leading hyphens (`-` replaced by `_`), and top-level options are shared among figures.
+
+```yaml
+# figures.yaml (paths are relative to this file)
+csv: results.csv  # a list for multiple files
+labels: labels.yaml
+legend: none
+format: pdf  # svg (default) or pdf
+where: {skew: 1.0}
+
+figures:
+  - output: fig/throughput
+    y: throughput
+    x: thread
+    logx: true
+  - output: fig/p99_{op}
+    y: latency:{op}:0.99
+    x: thread
+    foreach:
+      op: [Read, Update]
+  - output: fig/latency_box_op
+    kind: box
+    y: latency
+    x: op
+    where: {thread: 8, op: [Read, Update]}
+  - output: fig/legend
+    y: throughput
+    x: thread
+    legend_only: true
+```
+
+```bash
+# output all figures
+cpp-benchmark-plot --config figures.yaml
+
+# output only figures whose output paths contain any of given texts
+cpp-benchmark-plot --config figures.yaml --only p99 legend
+```
+
+- Options of each figure override top-level ones, except that conditions of `where` are concatenated.
+- Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
+- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update"]`) or a mapping from columns to values (e.g., `{thread: 8, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them.
+- `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`).
+- `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
+- Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.
+- All figures are output again for each run. Failed figures are reported at the end without stopping the others.
+
+## Display Names
+
+A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, and hatches) among figures. Axis labels in this file override those of a profile.
+
+```yaml
+series:
+  b-tree: B$^+$-tree
+  masstree-beta: Masstree
+  yakushima: Yakushima
+axis:
+  thread: Number of threads
+  x: Read throughput  # the x-axis label of a metric with `--along` (without units)
+  y: Throughput  # the y-axis label without units
+```
+
+## Figure Styles
+
+- SVG figures are styled for slides (e.g., PowerPoint), and PDF figures for papers. SVG figures use a sans-serif font, larger fonts (16 pt for labels and 14 pt for ticks and legends), and thicker lines (including edges of markers). Their texts are converted into paths, so they look the same without the fonts but cannot be edited as texts.
+- `--font-size` changes the font size of labels (default: 16 pt for SVG and 8 pt for PDF), and those of ticks and legends are scaled in the same ratio and rounded to 0.5 pt (e.g., `--font-size 9` gives 8 pt ticks and legends). Annotations by `--annotate` are also scaled.
+- The default width is 10.5 cm for SVG figures (`--width slide`) and one column of ACM two-column formats for PDF figures (`--width acm`); use `--width ieee` or a length such as `--width 80mm`.
+- The height is `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width, or `--height`. The default size of SVG figures is thus 10.5 cm x 6 cm.
+- SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Units of y-axis labels are put on new lines to fit them into short axes; shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
+- PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
+- SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
+- Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--y-unit`.
+- Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
+- Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
+- Fonts with CFF outlines are converted into TrueType ones and cached in the matplotlib cache directory (e.g., `~/.cache/matplotlib`), because matplotlib embeds them into PDF files incorrectly. Remove the cache directory if installed fonts are not found.
+
+## Development
+
+Install this directory in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+
+```bash
+# in the directory of Pipfile of a benchmark
+pipenv run pip install -e <path_to_cpp-benchmark>/tools/plot
+
+# in this directory
+ruff format && ruff check
+```

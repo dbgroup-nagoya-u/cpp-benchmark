@@ -18,30 +18,40 @@
 #define DBGROUP_BENCHMARK_BENCHMARKER_HPP_
 
 // C++ standard libraries
+#include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <clocale>
+#include <cinttypes>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <exception>
+#include <functional>
 #include <future>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 // #include <format>
 // #include <locale>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
 #include <dbgroup/constants.hpp>
 #include <dbgroup/lock/utility.hpp>
+#include <dbgroup/thread/affinity.hpp>
 
 // local sources
+#include "dbgroup/benchmark/component/numeric_locale.hpp"
 #include "dbgroup/benchmark/component/worker.hpp"
 #include "dbgroup/benchmark/utility.hpp"
 
@@ -61,8 +71,14 @@ class Benchmarker
    *##########################################################################*/
 
   using OPType = OperationEngine::OPType;
-  using StopWatches = std::array<StopWatch, OPType::kTotalNum>;
   using Worker = component::Worker<Target, OperationEngine>;
+  using StopWatches = typename Worker::StopWatches;
+  using WorkerResult = typename Worker::Result;
+  using Clock_t = StopWatch::Clock_t;
+  using AffinityPolicy = ::dbgroup::thread::AffinityPolicy;
+
+  /// @brief An additional metric registered by a builder (defined below).
+  struct Metric;
 
  public:
   /*##########################################################################*
@@ -83,7 +99,7 @@ class Benchmarker
      */
     Builder(  //
         Target& target,
-        std::string target_name,  // NOLINT
+        std::string target_name,
         OperationEngine& op_engine)
         : target_{target}
         , target_name_{std::move(target_name)}
@@ -110,6 +126,9 @@ class Benchmarker
     /**
      * @return A benchmarker.
      * @throws std::invalid_argument if the number of worker threads is zero.
+     * @throws std::invalid_argument if the interval of timelines is negative.
+     * @throws std::invalid_argument if warm-up phases are given but `OPIter`
+     * does not have `GetPhase`.
      */
     [[nodiscard]]
     auto
@@ -119,9 +138,15 @@ class Benchmarker
       if (thread_num_ == 0) {
         throw std::invalid_argument{"The number of worker threads must be positive."};
       }
-      return std::unique_ptr<Benchmarker>{
-          new Benchmarker{target_, target_name_, op_engine_, thread_num_, target_latency_,
-                          timeout_in_sec_, rand_seed_, output_as_csv_}};
+      if (timeline_interval_.count() < 0) {
+        throw std::invalid_argument{"The interval of timelines must not be negative."};
+      }
+      if (warm_up_phase_num_ > 0 && !PhasedOPIter<typename OperationEngine::OPIter>) {
+        throw std::invalid_argument{"Warm-up phases require OPIter::GetPhase."};
+      }
+      return std::unique_ptr<Benchmarker>{new Benchmarker{
+          target_, target_name_, op_engine_, thread_num_, target_latency_, timeout_in_sec_,
+          rand_seed_, affinity_, timeline_interval_, warm_up_phase_num_, output_as_csv_, metrics_}};
     }
 
     /**
@@ -177,6 +202,68 @@ class Benchmarker
     }
 
     /**
+     * @brief Pin worker threads to logical CPUs.
+     *
+     * Each worker pins itself before `Target::SetUpForWorker`, so its
+     * thread-local data are allocated on its NUMA node. If there are more
+     * workers than logical CPUs, the remaining workers are pinned in the same
+     * order again. On platforms without CPU topology (e.g., other than Linux),
+     * workers are not pinned.
+     *
+     * @param policy An affinity policy (`kNone` by default).
+     * @return Oneself.
+     */
+    constexpr auto
+    SetAffinity(                               //
+        const AffinityPolicy policy) noexcept  //
+        -> Builder&
+    {
+      affinity_ = policy;
+      return *this;
+    }
+
+    /**
+     * @brief Output throughput and latency for each interval in addition to
+     * overall results.
+     *
+     * Intervals start when workers start measurement, and each operation is
+     * counted in the interval where it starts. Throughput in each interval is
+     * the number of executions divided by the length of the interval (i.e.,
+     * wall-clock throughput). The time when the first worker finished is also
+     * output because the remaining workers run with lower contention after it.
+     *
+     * @param interval The length of intervals (disabled if zero, by default).
+     * @return Oneself.
+     */
+    constexpr auto
+    SetTimelineInterval(                                    //
+        const std::chrono::milliseconds interval) noexcept  //
+        -> Builder&
+    {
+      timeline_interval_ = interval;
+      return *this;
+    }
+
+    /**
+     * @brief Exclude warm-up phases from overall results.
+     *
+     * Phases [0, `phase_num`) given by `OPIter::GetPhase` are regarded as
+     * warm-up and excluded from overall throughput and latency, while results
+     * for each phase and timelines include them.
+     *
+     * @param phase_num The number of warm-up phases (zero by default).
+     * @return Oneself.
+     */
+    constexpr auto
+    SetWarmUpPhaseNum(                    //
+        const size_t phase_num) noexcept  //
+        -> Builder&
+    {
+      warm_up_phase_num_ = phase_num;
+      return *this;
+    }
+
+    /**
      * @return Oneself.
      */
     constexpr auto
@@ -184,6 +271,34 @@ class Benchmarker
         -> Builder&
     {
       output_as_csv_ = true;
+      return *this;
+    }
+
+    /**
+     * @brief Add a metric output in addition to throughput and latency.
+     *
+     * A given function is called after measurement (i.e., after all the
+     * workers have finished and `Target::PostProcess` has been called) in the
+     * main thread, and its measurements are output after latency. Metrics are
+     * output in the order of their addition.
+     *
+     * @param metric The name of a metric (e.g., `Memory`).
+     * @param unit The unit of a metric for text outputs (e.g., `byte`).
+     * @param func A function that returns measurements of a metric.
+     * @return Oneself.
+     * @throws std::invalid_argument if `func` is empty.
+     */
+    auto
+    AddMetric(  //
+        std::string metric,
+        std::string unit,
+        MetricFunc func)  //
+        -> Builder&
+    {
+      if (func == nullptr) {
+        throw std::invalid_argument{"A function for a metric must not be empty."};
+      }
+      metrics_.push_back(Metric{std::move(metric), std::move(unit), std::move(func)});
       return *this;
     }
 
@@ -208,13 +323,25 @@ class Benchmarker
     std::vector<double> target_latency_{kDefaultLatency};
 
     /// @brief Seconds to timeout.
-    size_t timeout_in_sec_{3600};  // NOLINT
+    size_t timeout_in_sec_{3600};
 
     /// @brief A base random seed.
     size_t rand_seed_{std::random_device{}()};
 
+    /// @brief An affinity policy for pinning worker threads.
+    AffinityPolicy affinity_{AffinityPolicy::kNone};
+
     /// @brief A flat to output measured results as CSV or TXT.
     bool output_as_csv_{false};
+
+    /// @brief The length of intervals for timelines (disabled if zero).
+    std::chrono::milliseconds timeline_interval_{};
+
+    /// @brief The number of warm-up phases.
+    size_t warm_up_phase_num_{};
+
+    /// @brief Additional metrics.
+    std::vector<Metric> metrics_{};
   };
 
   /*##########################################################################*
@@ -240,9 +367,12 @@ class Benchmarker
   /**
    * @brief Run benchmark and output results to stdout.
    *
-   * @throws Any exception thrown in worker threads or the target's pre/post
-   * processing. If several exceptions occur, the first one detected is
+   * @throws std::runtime_error if the CPU topology has an invalid format.
+   * @throws Any exception thrown in worker threads (including pinning them) or
+   * the target's pre/post processing. If several exceptions occur, the first one detected is
    * rethrown after all the worker threads have been joined.
+   * @throws Any exception thrown by functions of additional metrics. In this
+   * case, no results are output.
    */
   void
   Run()
@@ -252,6 +382,10 @@ class Benchmarker
      * Preparation of benchmark workers
      *------------------------------------------------------------------------*/
     Log("...Prepare workers for benchmarking.");
+    const auto& placement = PreparePlacement();
+    if (warm_up_phase_num_ > 0) {
+      Log("...Exclude warm-up phases [0, " + std::to_string(warm_up_phase_num_) + ").");
+    }
     is_running_.store(true, kRelaxed);
     ready_for_benchmarking_.store(false, kRelaxed);
     worker_cnt_.store(0, kRelaxed);
@@ -264,7 +398,7 @@ class Benchmarker
       is_running_.store(false, kRelaxed);  // interrupt the other workers
     };
 
-    std::vector<std::future<StopWatches>> result_futures{};
+    std::vector<std::future<WorkerResult>> result_futures{};
     result_futures.reserve(thread_num_);
     std::vector<std::thread> workers{};
     workers.reserve(thread_num_);
@@ -273,9 +407,10 @@ class Benchmarker
     std::mt19937_64 rand{rand_seed_};
     try {
       for (size_t thd_id = 0; thd_id < thread_num_; ++thd_id) {
-        std::promise<StopWatches> res_p{};
+        std::promise<WorkerResult> res_p{};
         auto future = res_p.get_future();
-        workers.emplace_back(&Benchmarker::RunWorker, this, std::move(res_p), thd_id, rand());
+        workers.emplace_back(&Benchmarker::RunWorker, this,  //
+                             std::move(res_p), thd_id, rand(), std::cref(placement));
         result_futures.emplace_back(std::move(future));
       }
     } catch (...) {
@@ -299,12 +434,13 @@ class Benchmarker
       }
     }
 
-    std::vector<StopWatches> results{};
+    std::vector<WorkerResult> results{};
     results.reserve(thread_num_);
 
     Log("...Run workers.");
+    start_time_ = Clock_t::now();  // published to workers with the flag below
     ready_for_benchmarking_.store(true, kRelease);
-    const auto wake_up = std::chrono::steady_clock::now() + timeout_in_sec_;
+    const auto wake_up = start_time_ + timeout_in_sec_;
 
     for (auto& future : result_futures) {
       const auto status = future.wait_until(wake_up);
@@ -340,17 +476,32 @@ class Benchmarker
      *------------------------------------------------------------------------*/
     Log("...Finish running.");
 
-    auto& stop_watches = results[0];
-    for (size_t thd_id = 1; thd_id < thread_num_; ++thd_id) {
-      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
-        stop_watches[op_id] += results[thd_id][op_id];
-      }
+    // measure additional metrics before outputs to avoid partial results
+    std::vector<std::vector<Measurement>> measurements{};
+    measurements.reserve(metrics_.size());
+    for (const auto& metric : metrics_) {
+      measurements.emplace_back(metric.func());
     }
+
+    auto [timeline, phases, end, first_end] = MergeResults(results);
+    const auto& stop_watches = SumMeasuredPhases(phases);
 
     Log("");
     LogThroughput(stop_watches);
     Log("");
     LogLatency(stop_watches);
+    if constexpr (PhasedOPIter<typename OperationEngine::OPIter>) {
+      Log("");
+      LogPhaseThroughput(phases);
+      LogPhaseLatency(phases);
+    }
+    if (timeline_interval_.count() > 0) {
+      const auto& ends = ComputeIntervalEnds(timeline, end);
+      Log("");
+      LogThroughputTimeline(timeline, ends, first_end);
+      LogLatencyTimeline(timeline, ends);
+    }
+    LogMetrics(measurements);
     Log("\n*** FINISH ***\n");
   }
 
@@ -362,6 +513,45 @@ class Benchmarker
   /// @brief Targets for calculating percentile latency.
   static constexpr auto kDefaultLatency  //
       = {0.0, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 0.999, 0.9999, 1.0};
+
+  /// @brief The ratio of a short last interval to be merged into the previous
+  /// one (e.g., a fraction after a timeout that is a multiple of intervals).
+  static constexpr double kShortIntervalRatio = 0.1;
+
+  /*##########################################################################*
+   * Internal types
+   *##########################################################################*/
+
+  /**
+   * @brief Results of all the workers.
+   */
+  struct MergedResults {
+    /// @brief Stopwatches for each interval (including all the phases).
+    std::deque<StopWatches> timeline{};
+
+    /// @brief Stopwatches for each phase.
+    std::map<size_t, StopWatches> phases{};
+
+    /// @brief The end time of the last operation.
+    Clock_t::time_point end{};
+
+    /// @brief The time when the first worker finished (the maximum if none).
+    Clock_t::time_point first_end{Clock_t::time_point::max()};
+  };
+
+  /**
+   * @brief An additional metric registered by a builder.
+   */
+  struct Metric {
+    /// @brief The name of this metric (e.g., `Memory`).
+    std::string name{};
+
+    /// @brief The unit of this metric for text outputs (e.g., `byte`).
+    std::string unit{};
+
+    /// @brief A function that returns measurements of this metric.
+    MetricFunc func{};
+  };
 
   /*##########################################################################*
    * Internal constructors
@@ -377,17 +567,25 @@ class Benchmarker
    * @param target_latency A set of percentiles for measuring latency.
    * @param timeout_in_sec Seconds to timeout.
    * @param rand_seed A base random seed.
+   * @param affinity An affinity policy for pinning worker threads.
+   * @param timeline_interval The length of intervals for timelines.
+   * @param warm_up_phase_num The number of warm-up phases.
    * @param output_as_csv A flag to output benchmarking results as CSV or TEXT.
+   * @param metrics Additional metrics.
    */
   Benchmarker(  //
       Target& target,
-      std::string target_name,  // NOLINT
+      std::string target_name,
       OperationEngine& op_engine,
       const size_t thread_num,
       std::vector<double> target_latency,
       const size_t timeout_in_sec,
       const size_t rand_seed,
-      const bool output_as_csv)
+      const AffinityPolicy affinity,
+      const std::chrono::milliseconds timeline_interval,
+      const size_t warm_up_phase_num,
+      const bool output_as_csv,
+      std::vector<Metric> metrics)
       : target_{target}
       , target_name_{std::move(target_name)}
       , op_engine_{op_engine}
@@ -395,7 +593,11 @@ class Benchmarker
       , target_latency_{std::move(target_latency)}
       , rand_seed_{rand_seed}
       , timeout_in_sec_{timeout_in_sec}
+      , affinity_{affinity}
+      , timeline_interval_{timeline_interval}
+      , warm_up_phase_num_{warm_up_phase_num}
       , output_as_csv_{output_as_csv}
+      , metrics_{std::move(metrics)}
   {
   }
 
@@ -419,22 +621,50 @@ class Benchmarker
   }
 
   /**
+   * @brief Compute logical CPUs for pinning workers and log the decision.
+   *
+   * @return The IDs of logical CPUs (empty if workers are not pinned).
+   */
+  [[nodiscard]]
+  auto
+  PreparePlacement() const  //
+      -> std::vector<size_t>
+  {
+    if (affinity_ == AffinityPolicy::kNone) return {};
+
+    auto placement = ::dbgroup::thread::CPUTopology::Load().GetPlacement(affinity_);
+    if (placement.empty()) {
+      Log("...Skip pinning workers: CPU topology is unavailable.");
+    } else {
+      Log("...Pin workers (" + std::string{::dbgroup::thread::ToString(affinity_)} + ").");
+    }
+    return placement;
+  }
+
+  /**
    * @brief Run a worker thread to measure throughput or latency.
    *
    * @param result_p A promise of a worker pointer that holds benchmarking results.
    * @param thread_id A unique thread ID.
    * @param rand_seed A random seed.
+   * @param placement The IDs of logical CPUs for pinning workers (empty if
+   * workers are not pinned).
    * @note If this worker throws an exception, it is stored in `result_p` and
    * interrupts the other workers.
    */
   void
   RunWorker(  //
-      std::promise<StopWatches> result_p,
+      std::promise<WorkerResult> result_p,
       const size_t thread_id,
-      const size_t rand_seed)
+      const size_t rand_seed,
+      const std::vector<size_t>& placement)
   {
     auto is_counted = false;
     try {
+      if (!placement.empty()) {
+        // pin this thread before preparation for NUMA-local allocation
+        ::dbgroup::thread::PinCurrentThread(placement[thread_id % placement.size()]);
+      }
       Worker worker{target_, op_engine_, is_running_, thread_id, rand_seed};
       worker_cnt_.fetch_add(1, kRelease);
       is_counted = true;
@@ -443,8 +673,8 @@ class Benchmarker
         CPP_UTILITY_SPINLOCK_HINT
       }
 
-      worker.Measure();
-      result_p.set_value(worker.GetMeasurements());
+      worker.Measure(start_time_, timeline_interval_);
+      result_p.set_value(worker.MoveResult());
     } catch (...) {
       is_running_.store(false, kRelaxed);  // interrupt the other workers
       if (!is_counted) {
@@ -460,6 +690,128 @@ class Benchmarker
   }
 
   /**
+   * @brief Merge results of workers for each interval and phase.
+   *
+   * @param results Results of workers (cleared to release memory).
+   * @return Merged results.
+   */
+  [[nodiscard]]
+  static auto
+  MergeResults(                            //
+      std::vector<WorkerResult>& results)  //
+      -> MergedResults
+  {
+    MergedResults merged{};
+    for (auto& [segments, end] : results) {
+      for (const auto& [interval, phase, sws] : segments) {
+        if (merged.timeline.size() <= interval) {
+          merged.timeline.resize(interval + 1);
+        }
+        auto& timeline_sws = merged.timeline[interval];
+        auto& phase_sws = merged.phases[phase];
+        for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+          timeline_sws[op_id] += sws[op_id];
+          phase_sws[op_id] += sws[op_id];
+        }
+      }
+      merged.end = std::max(merged.end, end);
+      if (end != Clock_t::time_point{}) {  // ignore workers without operations
+        merged.first_end = std::min(merged.first_end, end);
+      }
+      segments = {};  // release memory
+    }
+    return merged;
+  }
+
+  /**
+   * @param phases Stopwatches for each phase.
+   * @return Stopwatches summed over phases other than warm-up ones.
+   */
+  [[nodiscard]]
+  auto
+  SumMeasuredPhases(                                      //
+      const std::map<size_t, StopWatches>& phases) const  //
+      -> StopWatches
+  {
+    StopWatches sum{};
+    for (const auto& [phase, sws] : phases) {
+      if (phase < warm_up_phase_num_) continue;
+      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+        sum[op_id] += sws[op_id];
+      }
+    }
+    return sum;
+  }
+
+  /**
+   * @brief Compute the end of each interval in seconds from the start.
+   *
+   * The last interval ends at the end of the last operation. If it has no
+   * length, it is removed from a given timeline. If it is shorter than 10% of
+   * the interval, it is merged into the previous one because its throughput is
+   * unstable (e.g., only some workers remain after a timeout).
+   *
+   * @param timeline Stopwatches for each interval.
+   * @param end The end time of the last operation.
+   * @return The end of each interval.
+   */
+  [[nodiscard]]
+  auto
+  ComputeIntervalEnds(  //
+      std::deque<StopWatches>& timeline,
+      const Clock_t::time_point end) const  //
+      -> std::vector<double>
+  {
+    using Sec = std::chrono::duration<double>;
+    const auto interval = std::chrono::duration_cast<Sec>(timeline_interval_).count();
+    const auto last = std::chrono::duration_cast<Sec>(end - start_time_).count();
+    while (!timeline.empty() && last <= interval * static_cast<double>(timeline.size() - 1)) {
+      timeline.pop_back();  // no operations start in empty intervals at the end
+    }
+    const auto size = static_cast<double>(timeline.size());
+    if (timeline.size() >= 2 && last < interval * (size - 1 + kShortIntervalRatio)) {
+      auto& prev = timeline[timeline.size() - 2];
+      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+        prev[op_id] += timeline.back()[op_id];
+      }
+      timeline.pop_back();
+    }
+
+    std::vector<double> ends{};
+    ends.reserve(timeline.size());
+    for (size_t k = 1; k < timeline.size(); ++k) {
+      ends.emplace_back(interval * static_cast<double>(k));
+    }
+    if (!timeline.empty()) {
+      ends.emplace_back(last);
+    }
+    return ends;
+  }
+
+  /**
+   * @param results Stopwatches for each phase or interval.
+   * @return The IDs of operations executed in any phase or interval.
+   */
+  [[nodiscard]]
+  static auto
+  ExecutedOPs(                                       //
+      const std::ranges::input_range auto& results)  //
+      -> std::vector<size_t>
+  {
+    std::vector<size_t> ops{};
+    for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+      if (std::ranges::any_of(
+              results, [op_id](const StopWatches& sws) { return static_cast<bool>(sws[op_id]); })) {
+        ops.emplace_back(op_id);
+      }
+    }
+    return ops;
+  }
+
+  // printf is used for outputs with thousands separators
+  // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+
+  /**
    * @brief Compute a throughput score and output it to stdout.
    *
    * @param results benchmarking results.
@@ -468,7 +820,7 @@ class Benchmarker
   LogThroughput(  //
       const StopWatches& stop_watches) const
   {
-    // constexpr auto* kOutFormat = "  {:10}: {:15.2Lf}\n";
+    // constexpr auto* kOutFormat = "  {:10}: {:17.2Lf}\n";
     // constexpr auto* kCsvFormat = "Throughput,{},Avg,{}\n";
     // auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
     //   const auto throughput = GetThroughput(sw);
@@ -479,8 +831,7 @@ class Benchmarker
     //   }
     // };
 
-    // NOLINTBEGIN
-    constexpr auto* kOutFormat = "  %-10s: %'15.2f\n";
+    constexpr auto* kOutFormat = "  %-10s: %'17.2f\n";
     constexpr auto* kCsvFormat = "Throughput,%s,Avg,%f\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
       const auto throughput = GetThroughput(sw);
@@ -492,16 +843,9 @@ class Benchmarker
         printf(kOutFormat, cstr, throughput);
       }
     };
-    // NOLINTEND
 
     // use thousands separators only for outputs in text
-    std::string orig_locale{};
-    if (!output_as_csv_) {
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {  // NOLINT
-        orig_locale = cur;
-      }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT
-    }
+    const component::NumericLocale locale{!output_as_csv_};
 
     Log("Throughput [OPS/s]:");
     StopWatch total{};
@@ -515,10 +859,6 @@ class Benchmarker
     }
     if (total) {
       output(total, "Total");
-    }
-
-    if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT
     }
   }
 
@@ -546,7 +886,6 @@ class Benchmarker
     //   }
     // };
 
-    // NOLINTBEGIN
     constexpr auto* kOutFormat = "    %6.2f: %'15zu\n";
     constexpr auto* kCsvFormat = "Latency,%s,%g,%zu\n";
     auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
@@ -560,16 +899,9 @@ class Benchmarker
         }
       }
     };
-    // NOLINTEND
 
     // use thousands separators only for outputs in text
-    std::string orig_locale{};
-    if (!output_as_csv_) {
-      if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur != nullptr) {  // NOLINT
-        orig_locale = cur;
-      }
-      setlocale(LC_NUMERIC, "en_US.UTF-8");  // NOLINT
-    }
+    const component::NumericLocale locale{!output_as_csv_};
 
     Log("Percentile Latency [ns]:");
     StopWatch total{};
@@ -584,9 +916,226 @@ class Benchmarker
     if (total) {
       output(total, "Total");
     }
+  }
 
-    if (!orig_locale.empty()) {
-      setlocale(LC_NUMERIC, orig_locale.c_str());  // NOLINT
+  /**
+   * @brief Output throughput for each phase to stdout.
+   *
+   * In text format, only total throughput is output.
+   *
+   * @param phases Stopwatches for each phase.
+   */
+  void
+  LogPhaseThroughput(  //
+      const std::map<size_t, StopWatches>& phases) const
+  {
+    constexpr auto* kOutFormat = "  %-14s: %'17.2f\n";
+    constexpr auto* kCsvFormat = "PhaseThroughput,%s,%zu,%f\n";
+
+    // use thousands separators only for outputs in text
+    const component::NumericLocale locale{!output_as_csv_};
+
+    const auto& executed = ExecutedOPs(std::views::values(phases));
+    Log("Throughput by Phase [OPS/s]:");
+    for (const auto& [phase, sws] : phases) {
+      StopWatch total{};
+      for (const auto op_id : executed) {
+        total += sws[op_id];
+        if (output_as_csv_) {
+          const std::string tn{OperationEngine::EnumToString(static_cast<OPType>(op_id))};
+          printf(kCsvFormat, tn.c_str(), phase, sws[op_id] ? GetThroughput(sws[op_id]) : 0.0);
+        }
+      }
+      const auto throughput = total ? GetThroughput(total) : 0.0;
+      if (output_as_csv_) {
+        printf(kCsvFormat, "Total", phase, throughput);
+      } else {
+        const auto label = std::to_string(phase) + (phase < warm_up_phase_num_ ? " (warm-up)" : "");
+        printf(kOutFormat, label.c_str(), throughput);
+      }
+    }
+  }
+
+  /**
+   * @brief Output percentile latency for each phase to stdout in CSV.
+   *
+   * Phases without executions of an operation are skipped.
+   *
+   * @param phases Stopwatches for each phase.
+   */
+  void
+  LogPhaseLatency(  //
+      const std::map<size_t, StopWatches>& phases) const
+  {
+    if (!output_as_csv_) return;
+
+    constexpr auto* kCsvFormat = "PhaseLatency(%g),%s,%zu,%zu\n";
+    auto output = [&](const StopWatch& sw, const std::string& type_name, const size_t phase) {
+      for (const auto& q : target_latency_) {
+        printf(kCsvFormat, q, type_name.c_str(), phase, sw.Quantile(q));
+      }
+    };
+
+    for (const auto& [phase, sws] : phases) {
+      StopWatch total{};
+      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+        const auto& sw = sws[op_id];
+        if (!sw) continue;
+
+        output(sw, std::string{OperationEngine::EnumToString(static_cast<OPType>(op_id))}, phase);
+        total += sw;
+      }
+      if (total) {
+        output(total, "Total", phase);
+      }
+    }
+  }
+
+  /**
+   * @brief Output throughput for each interval to stdout.
+   *
+   * In text format, only total throughput is output.
+   *
+   * @param timeline Stopwatches for each interval.
+   * @param ends The end of each interval in seconds from the start.
+   * @param first_end The time when the first worker finished.
+   */
+  void
+  LogThroughputTimeline(  //
+      const std::deque<StopWatches>& timeline,
+      const std::vector<double>& ends,
+      const Clock_t::time_point first_end) const
+  {
+    constexpr auto* kOutFormat = "  %8.3f s: %'17.2f\n";
+    constexpr auto* kCsvFormat = "ThroughputTimeline,%s,%.3f,%f\n";
+    constexpr auto* kOutEndFormat = "  (the first worker finished at %.3f s)\n";
+    constexpr auto* kCsvEndFormat = "FirstWorkerEnd,Total,Time,%.3f\n";
+
+    // use thousands separators only for outputs in text
+    const component::NumericLocale locale{!output_as_csv_};
+
+    const auto& executed = ExecutedOPs(timeline);
+    Log("Throughput Timeline [OPS/s]:");
+    double prev = 0.0;
+    for (size_t k = 0; k < timeline.size(); ++k) {
+      const auto len = ends[k] - prev;
+      prev = ends[k];
+      size_t total = 0;
+      for (const auto op_id : executed) {
+        const auto exec_num = timeline[k][op_id].GetExecNum();
+        total += exec_num;
+        if (output_as_csv_) {
+          const std::string tn{OperationEngine::EnumToString(static_cast<OPType>(op_id))};
+          printf(kCsvFormat, tn.c_str(), ends[k], static_cast<double>(exec_num) / len);
+        }
+      }
+      const auto throughput = static_cast<double>(total) / len;
+      if (output_as_csv_) {
+        printf(kCsvFormat, "Total", ends[k], throughput);
+      } else {
+        printf(kOutFormat, ends[k], throughput);
+      }
+    }
+
+    // the end of intervals where all the workers were running
+    if (first_end != Clock_t::time_point::max()) {
+      using Sec = std::chrono::duration<double>;
+      const auto sec = std::chrono::duration_cast<Sec>(first_end - start_time_).count();
+      printf(output_as_csv_ ? kCsvEndFormat : kOutEndFormat, sec);
+    }
+  }
+
+  /**
+   * @brief Output percentile latency for each interval to stdout in CSV.
+   *
+   * Intervals without executions of an operation are skipped.
+   *
+   * @param timeline Stopwatches for each interval.
+   * @param ends The end of each interval in seconds from the start.
+   */
+  void
+  LogLatencyTimeline(  //
+      const std::deque<StopWatches>& timeline,
+      const std::vector<double>& ends) const
+  {
+    if (!output_as_csv_) return;
+
+    constexpr auto* kCsvFormat = "LatencyTimeline(%g),%s,%.3f,%zu\n";
+    auto output = [&](const StopWatch& sw, const std::string& type_name, const double end) {
+      for (const auto& q : target_latency_) {
+        printf(kCsvFormat, q, type_name.c_str(), end, sw.Quantile(q));
+      }
+    };
+
+    for (size_t k = 0; k < timeline.size(); ++k) {
+      StopWatch total{};
+      for (size_t op_id = 0; op_id < OPType::kTotalNum; ++op_id) {
+        const auto& sw = timeline[k][op_id];
+        if (!sw) continue;
+
+        output(sw, std::string{OperationEngine::EnumToString(static_cast<OPType>(op_id))}, ends[k]);
+        total += sw;
+      }
+      if (total) {
+        output(total, "Total", ends[k]);
+      }
+    }
+  }
+
+  /**
+   * @brief Output measurements of additional metrics to stdout.
+   *
+   * @param measurements Measurements of each metric.
+   */
+  void
+  LogMetrics(  //
+      const std::vector<std::vector<Measurement>>& measurements) const
+  {
+    constexpr auto* kOutUIntFormat = "  %-10s: %'17" PRIu64 "\n";
+    constexpr auto* kOutFloatFormat = "  %-10s: %'17.2f\n";
+    constexpr auto* kCsvUIntFormat = "%s,%s,%s,%" PRIu64 "\n";
+    constexpr auto* kCsvFloatFormat = "%s,%s,%s,%.15g\n";
+    auto output = [&](const std::string& name, const std::string& label, const Measurement& m) {
+      if (const auto* val = std::get_if<uint64_t>(&m.value)) {
+        if (output_as_csv_) {
+          printf(kCsvUIntFormat, name.c_str(), m.op.c_str(), m.stat.c_str(), *val);
+        } else {
+          printf(kOutUIntFormat, label.c_str(), *val);
+        }
+      } else {
+        const auto fval = std::get<double>(m.value);
+        if (output_as_csv_) {
+          printf(kCsvFloatFormat, name.c_str(), m.op.c_str(), m.stat.c_str(), fval);
+        } else {
+          printf(kOutFloatFormat, label.c_str(), fval);
+        }
+      }
+    };
+
+    // use thousands separators only for outputs in text
+    const component::NumericLocale locale{!output_as_csv_};
+
+    for (size_t i = 0; i < metrics_.size(); ++i) {
+      const auto& [name, unit, func] = metrics_[i];
+      const auto& ms = measurements[i];
+      if (ms.empty()) continue;
+
+      // show statistics in text only if they differ in a metric
+      const auto show_stat =
+          std::ranges::any_of(ms, [&](const auto& m) { return m.stat != ms.front().stat; });
+      std::string header{name};
+      if (!unit.empty()) {
+        header.append(" [").append(unit).append("]");
+      }
+      Log("");
+      Log(header.append(":"));
+      for (const auto& m : ms) {
+        std::string label{m.op};
+        if (show_stat) {
+          label.append(" (").append(m.stat).append(")");
+        }
+        output(name, label, m);
+      }
     }
   }
 
@@ -603,6 +1152,8 @@ class Benchmarker
       std::cout << message << "\n";
     }
   }
+
+  // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
 
   /*##########################################################################*
    * Internal member variables
@@ -638,8 +1189,23 @@ class Benchmarker
   /// @brief Seconds to timeout.
   const std::chrono::seconds timeout_in_sec_{};
 
+  /// @brief An affinity policy for pinning worker threads.
+  const AffinityPolicy affinity_{};
+
+  /// @brief The length of intervals for timelines (disabled if zero).
+  const std::chrono::nanoseconds timeline_interval_{};
+
+  /// @brief The number of warm-up phases.
+  const size_t warm_up_phase_num_{};
+
+  /// @brief The start time of measurement.
+  Clock_t::time_point start_time_{};
+
   /// @brief A flat to output measured results as CSV or TXT.
   const bool output_as_csv_{};
+
+  /// @brief Additional metrics.
+  const std::vector<Metric> metrics_{};
 };
 
 }  // namespace dbgroup::benchmark

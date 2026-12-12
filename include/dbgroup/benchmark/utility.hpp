@@ -20,8 +20,13 @@
 // C++ standard libraries
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
 #include <type_traits>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace dbgroup::benchmark
 {
@@ -52,6 +57,21 @@ concept OPIterClass = requires(T& x) {
   { static_cast<bool>(x) } -> std::convertible_to<bool>;
   { *x } -> std::convertible_to<std::pair<OPType, Operation>>;
   { ++x } -> std::convertible_to<T&>;
+};
+
+/**
+ * @brief A concept for representing operation iterators with phases.
+ *
+ * `GetPhase` returns the phase of the next operation (i.e., `*x`). It is called
+ * for each operation, so it should be lightweight (e.g., returning a cached
+ * phase updated in `operator++`).
+ *
+ * @tparam T A class for representing operation iterators.
+ */
+template <class T>
+concept PhasedOPIter = requires(T& x) {
+  // public APIs
+  { x.GetPhase() } -> std::convertible_to<size_t>;
 };
 
 /**
@@ -90,6 +110,31 @@ concept TargetClass = requires(T& x, typename T::OPType type, typename T::Operat
 };
 
 /*############################################################################*
+ * Additional metrics
+ *############################################################################*/
+
+/**
+ * @brief A measured value of an additional metric.
+ *
+ * Each measurement is output as a row of `metric,op,stat,value` in CSV format.
+ * Integers are output without decimals, and floating-point numbers are output
+ * with two decimals in text format.
+ */
+struct Measurement {
+  /// @brief The name of a target (e.g., `Used` of memory usage).
+  std::string op{};
+
+  /// @brief The name of a statistic (e.g., `Total`).
+  std::string stat{};
+
+  /// @brief A measured value.
+  std::variant<uint64_t, double> value{};
+};
+
+/// @brief A function that returns measurements of an additional metric.
+using MetricFunc = std::function<std::vector<Measurement>()>;
+
+/*############################################################################*
  * Utility functions
  *############################################################################*/
 
@@ -115,12 +160,12 @@ DoNotOptimize(  //
 {
   if constexpr (std::is_trivially_copyable_v<T> && sizeof(T) <= sizeof(T*)) {
 #if defined(__clang__)
-    asm volatile("" : "+r,m"(value) : : "memory");  // NOLINT
+    asm volatile("" : "+r,m"(value) : : "memory");
 #else
-    asm volatile("" : "+m,r"(value) : : "memory");  // NOLINT
+    asm volatile("" : "+m,r"(value) : : "memory");
 #endif
   } else {
-    asm volatile("" : "+m"(value) : : "memory");  // NOLINT
+    asm volatile("" : "+m"(value) : : "memory");
   }
 }
 
@@ -138,7 +183,7 @@ template <class T>
 DoNotOptimize(  //
     const T& value) noexcept
 {
-  asm volatile("" : : "r,m"(value) : "memory");  // NOLINT
+  asm volatile("" : : "r,m"(value) : "memory");
 }
 
 }  // namespace dbgroup::benchmark

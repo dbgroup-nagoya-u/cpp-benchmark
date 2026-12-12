@@ -20,7 +20,7 @@
 #include <iostream>
 #include <shared_mutex>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/benchmarker.hpp>
 
 // local sources

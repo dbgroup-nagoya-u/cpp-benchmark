@@ -22,7 +22,7 @@
 #include <cstdint>
 #include <shared_mutex>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/lock/mcs_lock.hpp>
 #include <dbgroup/lock/optimistic_lock.hpp>
 #include <dbgroup/lock/pessimistic_lock.hpp>

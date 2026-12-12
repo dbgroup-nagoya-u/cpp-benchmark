@@ -117,3 +117,8 @@ endfunction()
 # add unit tests to build targets
 ADD_DBGROUP_TEST("worker_test")
 ADD_DBGROUP_TEST("benchmarker_test")
+ADD_DBGROUP_TEST("parallel_test")
+ADD_DBGROUP_TEST("affinity_test")
+ADD_DBGROUP_TEST("timeline_test")
+ADD_DBGROUP_TEST("phase_test")
+ADD_DBGROUP_TEST("numeric_locale_test")

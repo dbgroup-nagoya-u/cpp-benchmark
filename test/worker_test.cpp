@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+// the corresponding header
 #include "dbgroup/benchmark/component/worker.hpp"
 
 // C++ standard libraries
@@ -25,7 +26,7 @@
 // external libraries
 #include <gtest/gtest.h>
 
-// external C++ libraries
+// our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
 
 // local sources
@@ -99,7 +100,7 @@ class WorkerFixture : public ::testing::Test
       const StopWatch& sw)
   {
     auto prev = sw.Quantile(0);
-    for (size_t i = 1; i < 100; ++i) {  // NOLINT
+    for (size_t i = 1; i < 100; ++i) {
       auto cur = sw.Quantile(static_cast<double>(i) / 100.0);
       EXPECT_LE(prev, cur);
       prev = cur;
