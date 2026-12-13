@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION "3.8")
+cmake_minimum_required(VERSION "3.28")
 
 # decline in-source build
 if("${CMAKE_SOURCE_DIR}" STREQUAL "${CMAKE_BINARY_DIR}")
@@ -63,10 +63,6 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   # Build command line options with Abseil Flags
   #----------------------------------------------------------------------------#
 
-  # let parent projects enable this option by a normal variable
-  if(POLICY CMP0077)
-    cmake_policy(SET CMP0077 NEW)
-  endif()
   option(
     CPP_BENCH_BUILD_ABSL_FLAGS
     "Build common command line options defined by Abseil Flags."
@@ -76,14 +72,11 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
     # use Abseil given by a parent project, or fetch an LTS release
     if(NOT TARGET absl::flags)
       set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "Use the C++ standard of targets.")
-      if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.28")
-        set(CPP_BENCH_ABSL_EXCLUDE_FROM_ALL EXCLUDE_FROM_ALL)
-      endif()
       FetchContent_Declare(
         absl
         GIT_REPOSITORY "https://github.com/abseil/abseil-cpp"
         GIT_TAG "2065f4ded0558c6f89fee67c8e5228feb4eb960e" # 20260817.0
-        ${CPP_BENCH_ABSL_EXCLUDE_FROM_ALL}
+        EXCLUDE_FROM_ALL
       )
       FetchContent_MakeAvailable(absl)
     endif()
