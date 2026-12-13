@@ -237,7 +237,7 @@ builder.SetAffinity(::dbgroup::thread::AffinityPolicy::kCompact);
 - Logical CPUs are restricted to those allowed for the process (e.g., by `numactl` or `taskset`). If there are more workers than logical CPUs, the remaining workers are pinned in the same order again, which is useful for testing oversubscription.
 - Each worker pins itself before `Target::SetUpForWorker`, so its thread-local data are allocated on its NUMA node. The main thread is not pinned.
 - If the CPU topology is unavailable (e.g., on platforms other than Linux), workers are not pinned, and `...Skip pinning workers: CPU topology is unavailable.` is output in text format.
-- `dbgroup::benchmark::ParseAffinityPolicy` (defined in `dbgroup/benchmark/validator.hpp`) converts the name of a policy (`none`, `compact`, or `scatter`) into `AffinityPolicy`, and `dbgroup::benchmark::ValidateAffinityPolicy` checks such a name given as a command line argument by [gflags](https://github.com/gflags/gflags) (e.g., `DEFINE_validator(affinity, &::dbgroup::benchmark::ValidateAffinityPolicy)`).
+- `dbgroup::benchmark::ParseAffinityPolicy` (`dbgroup::thread::ParseAffinityPolicy` of cpp-utility, exported by `dbgroup/benchmark/validator.hpp`) converts the name of a policy (`none`, `compact`, or `scatter`) into `AffinityPolicy`, and `dbgroup::benchmark::ValidateAffinityPolicy` checks such a name given as a command line argument by [gflags](https://github.com/gflags/gflags) (e.g., `DEFINE_validator(affinity, &::dbgroup::benchmark::ValidateAffinityPolicy)`).
 
 ### Executing Operations in Parallel without Measurement
 

@@ -229,23 +229,9 @@ ParseTargetLatency(              //
   return percentiles;
 }
 
-/**
- * @param name The name of an affinity policy (i.e., `none`, `compact`, or
- * `scatter`).
- * @return The policy with the given name if it exists.
- */
-inline auto
-ParseAffinityPolicy(              //
-    const std::string_view name)  //
-    -> std::optional<::dbgroup::thread::AffinityPolicy>
-{
-  using ::dbgroup::thread::AffinityPolicy;
-  for (const auto policy :
-       {AffinityPolicy::kNone, AffinityPolicy::kCompact, AffinityPolicy::kScatter}) {
-    if (::dbgroup::thread::ToString(policy) == name) return policy;
-  }
-  return std::nullopt;
-}
+/// @brief Convert the name of an affinity policy (i.e., `none`, `compact`, or
+/// `scatter`) into the policy (`std::nullopt` for unknown names).
+using ::dbgroup::thread::ParseAffinityPolicy;
 
 /**
  * @param str A string of a random seed (empty if not specified).
