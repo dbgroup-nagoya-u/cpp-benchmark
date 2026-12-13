@@ -320,7 +320,7 @@ class Benchmarker
     size_t thread_num_{1};
 
     /// @brief Targets for calculating percentile latency.
-    std::vector<double> target_latency_{kDefaultLatency};
+    std::vector<double> target_latency_{kDefaultTargetLatency.begin(), kDefaultTargetLatency.end()};
 
     /// @brief Seconds to timeout.
     size_t timeout_in_sec_{3600};
@@ -509,10 +509,6 @@ class Benchmarker
   /*##########################################################################*
    * Internal constants
    *##########################################################################*/
-
-  /// @brief Targets for calculating percentile latency.
-  static constexpr auto kDefaultLatency  //
-      = {0.0, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 0.999, 0.9999, 1.0};
 
   /// @brief The ratio of a short last interval to be merged into the previous
   /// one (e.g., a fraction after a timeout that is a multiple of intervals).

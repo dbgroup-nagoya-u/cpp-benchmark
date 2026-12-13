@@ -24,6 +24,7 @@
 #include <limits>
 #include <string>
 #include <thread>
+#include <vector>
 
 // external libraries
 #include <gtest/gtest.h>
@@ -32,6 +33,9 @@
 #include <dbgroup/constants.hpp>
 #include <dbgroup/thread/affinity.hpp>
 #include <dbgroup/thread/id_manager.hpp>
+
+// local sources
+#include "dbgroup/benchmark/utility.hpp"
 
 namespace dbgroup::benchmark::test
 {
@@ -236,6 +240,39 @@ TEST(ValidatorTest, ParseProbabilityAcceptsValuesInUnitInterval)
   EXPECT_FALSE(ParseProbability("1.01"));
   EXPECT_FALSE(ParseProbability("nan"));
   EXPECT_FALSE(ParseProbability(""));
+}
+
+TEST(ValidatorTest, ParseTargetLatencyConvertsCommaSeparatedLists)
+{
+  using Percentiles = std::vector<double>;
+  EXPECT_EQ(ParseTargetLatency("0.5"), Percentiles{0.5});
+  EXPECT_EQ(ParseTargetLatency("0.5,0.99"), (Percentiles{0.5, 0.99}));
+  EXPECT_EQ(ParseTargetLatency("0.99,0,1"), (Percentiles{0.99, 0.0, 1.0}));
+}
+
+TEST(ValidatorTest, ParseTargetLatencyUsesDefaultsForEmptyStrings)
+{
+  const std::vector<double> expected{kDefaultTargetLatency.begin(), kDefaultTargetLatency.end()};
+  EXPECT_EQ(ParseTargetLatency(""), expected);
+}
+
+TEST(ValidatorTest, ParseTargetLatencyRejectsInvalidLists)
+{
+  EXPECT_FALSE(ParseTargetLatency(","));
+  EXPECT_FALSE(ParseTargetLatency("0.5,"));
+  EXPECT_FALSE(ParseTargetLatency(",0.5"));
+  EXPECT_FALSE(ParseTargetLatency("0.5,,0.99"));
+  EXPECT_FALSE(ParseTargetLatency("0.5, 0.99"));
+  EXPECT_FALSE(ParseTargetLatency("0.5,1.5"));
+  EXPECT_FALSE(ParseTargetLatency("0.5;0.99"));
+}
+
+TEST(ValidatorTest, ValidateTargetLatencyChecksLists)
+{
+  EXPECT_TRUE(ValidateTargetLatency(kFlagName, ""));
+  EXPECT_TRUE(ValidateTargetLatency(kFlagName, "0.5,0.99"));
+  EXPECT_FALSE(ValidateTargetLatency(kFlagName, "0.5,"));
+  EXPECT_FALSE(ValidateTargetLatency(kFlagName, "-0.5"));
 }
 
 TEST(ValidatorTest, ParseThreadNumConvertsGivenNumbers)

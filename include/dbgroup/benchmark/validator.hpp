@@ -30,11 +30,15 @@
 #include <system_error>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 // our libraries
 #include <dbgroup/constants.hpp>
 #include <dbgroup/thread/affinity.hpp>
 #include <dbgroup/thread/id_manager.hpp>
+
+// local sources
+#include "dbgroup/benchmark/utility.hpp"
 
 namespace dbgroup::benchmark
 {
@@ -195,6 +199,34 @@ ParseProbability(                //
   const auto prob = ParseNumber<double>(str);
   if (prob && 0 <= *prob && *prob <= 1.0) return prob;
   return std::nullopt;
+}
+
+/**
+ * @param str A comma-separated list of percentiles for measuring latency (empty
+ * if not specified), such as `0.5,0.99`.
+ * @return The percentiles in the given order if `ParseProbability` accepts all
+ * of them, or `kDefaultTargetLatency` if the string is empty.
+ * @retval std::nullopt otherwise (e.g., `0.5,`, `0.5,,0.99`, `0.5, 0.99`, or
+ * `1.5`).
+ */
+inline auto
+ParseTargetLatency(              //
+    const std::string_view str)  //
+    -> std::optional<std::vector<double>>
+{
+  if (str.empty()) {
+    return std::vector<double>{kDefaultTargetLatency.begin(), kDefaultTargetLatency.end()};
+  }
+
+  std::vector<double> percentiles{};
+  for (size_t begin = 0; begin <= str.size();) {
+    const auto end = std::min(str.find(',', begin), str.size());
+    const auto prob = ParseProbability(str.substr(begin, end - begin));
+    if (!prob) return std::nullopt;
+    percentiles.emplace_back(*prob);
+    begin = end + 1;
+  }
+  return percentiles;
 }
 
 /**
@@ -359,6 +391,25 @@ ValidateProbability(  //
   if (0 <= prob && prob <= 1.0) return true;
 
   std::cerr << "ERROR: A probability must be in [0, 1.0].\n";
+  return false;
+}
+
+/**
+ * @param flagname The name of a flag.
+ * @param str A comma-separated list of percentiles given to the flag (empty if
+ * not specified).
+ * @retval true if `ParseTargetLatency` accepts the string.
+ * @retval false otherwise.
+ */
+inline auto
+ValidateTargetLatency(  //
+    [[maybe_unused]] const char* const flagname,
+    const std::string& str)  //
+    -> bool
+{
+  if (ParseTargetLatency(str)) return true;
+
+  std::cerr << "ERROR: Percentiles must be a comma-separated list of values in [0, 1.0].\n";
   return false;
 }
 
