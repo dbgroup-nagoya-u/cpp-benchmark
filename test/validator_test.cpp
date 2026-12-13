@@ -20,6 +20,7 @@
 // C++ standard libraries
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <thread>
@@ -139,6 +140,53 @@ TEST(ValidatorTest, ParseStr2UIntConvertsOnlyDecimalDigits)
   EXPECT_FALSE(ParseStr2UInt("-1"));
   EXPECT_FALSE(ParseStr2UInt("12abc"));
   EXPECT_FALSE(ParseStr2UInt("18446744073709551616"));
+}
+
+TEST(ValidatorTest, ParseNumberConvertsWholeStrings)
+{
+  EXPECT_EQ(ParseNumber<int>("-3"), -3);
+  EXPECT_EQ(ParseNumber<size_t>("42"), 42);
+  EXPECT_EQ(ParseNumber<double>("0.25"), 0.25);
+  EXPECT_EQ(ParseNumber<double>("1e3"), 1000.0);
+  EXPECT_FALSE(ParseNumber<int>(""));
+  EXPECT_FALSE(ParseNumber<int>("+1"));
+  EXPECT_FALSE(ParseNumber<int>("1.5"));
+  EXPECT_FALSE(ParseNumber<double>("0.5x"));
+  EXPECT_FALSE(ParseNumber<double>(" 0.5"));
+  EXPECT_FALSE(ParseNumber<uint8_t>("256"));
+}
+
+TEST(ValidatorTest, ParsePositiveValueAcceptsOnlyPositiveValues)
+{
+  EXPECT_EQ(ParsePositiveValue<size_t>("1"), 1);
+  EXPECT_EQ(ParsePositiveValue<double>("0.5"), 0.5);
+  EXPECT_FALSE(ParsePositiveValue<size_t>("0"));
+  EXPECT_FALSE(ParsePositiveValue<size_t>("-1"));
+  EXPECT_FALSE(ParsePositiveValue<int>("-1"));
+  EXPECT_FALSE(ParsePositiveValue<double>("0"));
+  EXPECT_FALSE(ParsePositiveValue<double>("-0.5"));
+  EXPECT_FALSE(ParsePositiveValue<double>("nan"));
+}
+
+TEST(ValidatorTest, ParseSkewParameterAcceptsNonNegativeValues)
+{
+  EXPECT_EQ(ParseSkewParameter("0"), 0.0);
+  EXPECT_EQ(ParseSkewParameter("0.99"), 0.99);
+  EXPECT_EQ(ParseSkewParameter("1.5"), 1.5);
+  EXPECT_FALSE(ParseSkewParameter("-0.1"));
+  EXPECT_FALSE(ParseSkewParameter("nan"));
+  EXPECT_FALSE(ParseSkewParameter("abc"));
+}
+
+TEST(ValidatorTest, ParseProbabilityAcceptsValuesInUnitInterval)
+{
+  EXPECT_EQ(ParseProbability("0"), 0.0);
+  EXPECT_EQ(ParseProbability("0.5"), 0.5);
+  EXPECT_EQ(ParseProbability("1"), 1.0);
+  EXPECT_FALSE(ParseProbability("-0.1"));
+  EXPECT_FALSE(ParseProbability("1.01"));
+  EXPECT_FALSE(ParseProbability("nan"));
+  EXPECT_FALSE(ParseProbability(""));
 }
 
 TEST(ValidatorTest, ParseThreadNumConvertsGivenNumbers)

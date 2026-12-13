@@ -29,6 +29,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 
 // our libraries
 #include <dbgroup/constants.hpp>
@@ -54,6 +55,28 @@ static_assert(kSpareThreadNum < kMaxThreadCapacity,
  *############################################################################*/
 
 /**
+ * @tparam Number An arithmetic type.
+ * @param str A string to be converted into `Number`.
+ * @return The value if the whole string represents a value of `Number` in the
+ * format of `std::from_chars` (i.e., decimal integers or floating-point
+ * numbers in the general format).
+ * @retval std::nullopt otherwise (e.g., empty strings, `+1`, `12abc`, ` 7`, or
+ * out-of-range values).
+ */
+template <class Number>
+  requires std::is_arithmetic_v<Number> && (!std::is_same_v<Number, bool>)
+inline auto ParseNumber(         //
+    const std::string_view str)  //
+    -> std::optional<Number>
+{
+  Number value{};
+  const auto* end = std::to_address(str.cend());
+  const auto [ptr, ec] = std::from_chars(str.data(), end, value);
+  if (str.empty() || ec != std::errc{} || ptr != end) return std::nullopt;
+  return value;
+}
+
+/**
  * @param str A string to be converted into `size_t`.
  * @return The value if the string consists of only decimal digits that
  * represent a value of `size_t`.
@@ -65,11 +88,57 @@ ParseStr2UInt(                   //
     const std::string_view str)  //
     -> std::optional<size_t>
 {
-  size_t value{};
-  const auto* end = std::to_address(str.cend());
-  const auto [ptr, ec] = std::from_chars(str.data(), end, value);
-  if (str.empty() || ec != std::errc{} || ptr != end) return std::nullopt;
-  return value;
+  return ParseNumber<size_t>(str);
+}
+
+/**
+ * @tparam Number An arithmetic type.
+ * @param str A string to be converted into `Number`.
+ * @return The value if `ParseNumber` accepts the string and the value is
+ * positive.
+ * @retval std::nullopt otherwise (including zero and NaN).
+ */
+template <class Number>
+inline auto
+ParsePositiveValue(              //
+    const std::string_view str)  //
+    -> std::optional<Number>
+{
+  const auto value = ParseNumber<Number>(str);
+  if (value && *value > 0) return value;
+  return std::nullopt;
+}
+
+/**
+ * @param str A string of a skew parameter of Zipf distributions.
+ * @return The parameter if `ParseNumber` accepts the string and the parameter
+ * is larger than or equal to zero.
+ * @retval std::nullopt otherwise (including NaN).
+ */
+inline auto
+ParseSkewParameter(              //
+    const std::string_view str)  //
+    -> std::optional<double>
+{
+  const auto skew = ParseNumber<double>(str);
+  if (skew && *skew >= 0) return skew;
+  return std::nullopt;
+}
+
+/**
+ * @param str A string of a probability.
+ * @return The probability if `ParseNumber` accepts the string and the
+ * probability is in [0, 1.0].
+ * @retval std::nullopt otherwise (including NaN).
+ */
+inline auto
+ParseProbability(                //
+    const std::string_view str)  //
+    -> std::optional<double>
+{
+  const auto prob = ParseNumber<double>(str);
+  if (prob && 0 <= *prob && *prob <= 1.0) return prob;
+  return std::nullopt;
 }
 
 /**
