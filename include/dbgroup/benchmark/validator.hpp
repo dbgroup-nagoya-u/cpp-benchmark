@@ -20,14 +20,39 @@
 // C++ standard libraries
 #include <cstddef>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 // our libraries
+#include <dbgroup/thread/affinity.hpp>
 #include <dbgroup/thread/id_manager.hpp>
 
 namespace dbgroup::benchmark
 {
+/*############################################################################*
+ * Parsers for command line arguments
+ *############################################################################*/
+
+/**
+ * @param name The name of an affinity policy (i.e., `none`, `compact`, or
+ * `scatter`).
+ * @return The policy with the given name if it exists.
+ */
+inline auto
+ParseAffinityPolicy(              //
+    const std::string_view name)  //
+    -> std::optional<::dbgroup::thread::AffinityPolicy>
+{
+  using ::dbgroup::thread::AffinityPolicy;
+  for (const auto policy :
+       {AffinityPolicy::kNone, AffinityPolicy::kCompact, AffinityPolicy::kScatter}) {
+    if (::dbgroup::thread::ToString(policy) == name) return policy;
+  }
+  return std::nullopt;
+}
+
 /*############################################################################*
  * Validators for gflags
  *############################################################################*/
@@ -79,6 +104,18 @@ ValidateProbability(  //
   if (0 <= prob && prob <= 1.0) return true;
 
   std::cerr << "ERROR: A probability must be in [0, 1.0].\n";
+  return false;
+}
+
+inline auto
+ValidateAffinityPolicy(  //
+    [[maybe_unused]] const char* const flagname,
+    const std::string& name)  //
+    -> bool
+{
+  if (ParseAffinityPolicy(name)) return true;
+
+  std::cerr << "ERROR: An affinity policy must be none, compact, or scatter.\n";
   return false;
 }
 
