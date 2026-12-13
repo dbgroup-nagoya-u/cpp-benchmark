@@ -32,6 +32,13 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   )
   FetchContent_MakeAvailable(cpp-utility)
 
+  # reserve thread IDs for the main and background threads
+  set(
+    CPP_BENCH_SPARE_THREAD_NUM
+    "8" CACHE STRING
+    "The number of thread IDs reserved in addition to worker threads."
+  )
+
   #----------------------------------------------------------------------------#
   # Build target
   #----------------------------------------------------------------------------#
@@ -47,6 +54,9 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
   target_link_libraries(${PROJECT_NAME} INTERFACE
     Threads::Threads
     dbgroup::cpp_utility
+  )
+  target_compile_definitions(${PROJECT_NAME} INTERFACE
+    CPP_BENCH_SPARE_THREAD_NUM=${CPP_BENCH_SPARE_THREAD_NUM}
   )
 
   #----------------------------------------------------------------------------#

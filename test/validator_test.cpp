@@ -18,13 +18,19 @@
 #include "dbgroup/benchmark/validator.hpp"
 
 // C++ standard libraries
+#include <algorithm>
+#include <cstddef>
+#include <limits>
 #include <string>
+#include <thread>
 
 // external libraries
 #include <gtest/gtest.h>
 
 // our libraries
+#include <dbgroup/constants.hpp>
 #include <dbgroup/thread/affinity.hpp>
+#include <dbgroup/thread/id_manager.hpp>
 
 namespace dbgroup::benchmark::test
 {
@@ -33,9 +39,10 @@ namespace dbgroup::benchmark::test
  *############################################################################*/
 
 using ::dbgroup::thread::AffinityPolicy;
+using ::dbgroup::thread::IDManager;
 
 /// @brief The name of a flag for testing.
-constexpr auto kFlagName = "affinity";
+constexpr auto kFlagName = "test";
 
 /*############################################################################*
  * Unit test definitions
@@ -66,6 +73,134 @@ TEST(ValidatorTest, ValidateAffinityPolicyChecksNames)
   EXPECT_TRUE(ValidateAffinityPolicy(kFlagName, std::string{"compact"}));
   EXPECT_TRUE(ValidateAffinityPolicy(kFlagName, std::string{"scatter"}));
   EXPECT_FALSE(ValidateAffinityPolicy(kFlagName, std::string{"foo"}));
+}
+
+TEST(ValidatorTest, ValidateStr2UIntAcceptsUnsignedIntegers)
+{
+  EXPECT_TRUE(ValidateStr2UInt(kFlagName, ""));
+  EXPECT_TRUE(ValidateStr2UInt(kFlagName, "0"));
+  EXPECT_TRUE(ValidateStr2UInt(kFlagName, "42"));
+  EXPECT_TRUE(ValidateStr2UInt(kFlagName, std::to_string(std::numeric_limits<size_t>::max())));
+}
+
+TEST(ValidatorTest, ValidateStr2UIntRejectsInvalidStrings)
+{
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "abc"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "-1"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "+1"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "12abc"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "1e3"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, " 7"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "7 "));
+}
+
+TEST(ValidatorTest, ValidateStr2UIntRejectsOutOfRangeValues)
+{
+  // the maximum value of 64-bit integers plus one
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "18446744073709551616"));
+  EXPECT_FALSE(ValidateStr2UInt(kFlagName, "99999999999999999999999"));
+}
+
+TEST(ValidatorTest, ParseRandomSeedConvertsGivenSeeds)
+{
+  constexpr auto kMax = std::numeric_limits<size_t>::max();
+  EXPECT_EQ(ParseRandomSeed("0"), 0);
+  EXPECT_EQ(ParseRandomSeed("42"), 42);
+  EXPECT_EQ(ParseRandomSeed(std::to_string(kMax)), kMax);
+}
+
+TEST(ValidatorTest, ParseRandomSeedGeneratesSeedsForEmptyStrings)
+{
+  EXPECT_TRUE(ParseRandomSeed(""));
+}
+
+TEST(ValidatorTest, ParseRandomSeedRejectsInvalidStrings)
+{
+  EXPECT_FALSE(ParseRandomSeed("abc"));
+  EXPECT_FALSE(ParseRandomSeed("-1"));
+  EXPECT_FALSE(ParseRandomSeed("12abc"));
+  EXPECT_FALSE(ParseRandomSeed(" 7"));
+  EXPECT_FALSE(ParseRandomSeed("18446744073709551616"));
+}
+
+TEST(ValidatorTest, ValidateRandomSeedChecksSeeds)
+{
+  EXPECT_TRUE(ValidateRandomSeed(kFlagName, ""));
+  EXPECT_TRUE(ValidateRandomSeed(kFlagName, "42"));
+  EXPECT_FALSE(ValidateRandomSeed(kFlagName, "-1"));
+  EXPECT_FALSE(ValidateRandomSeed(kFlagName, "18446744073709551616"));
+}
+
+TEST(ValidatorTest, ParseStr2UIntConvertsOnlyDecimalDigits)
+{
+  EXPECT_EQ(ParseStr2UInt("0"), 0);
+  EXPECT_EQ(ParseStr2UInt("42"), 42);
+  EXPECT_FALSE(ParseStr2UInt(""));
+  EXPECT_FALSE(ParseStr2UInt("-1"));
+  EXPECT_FALSE(ParseStr2UInt("12abc"));
+  EXPECT_FALSE(ParseStr2UInt("18446744073709551616"));
+}
+
+TEST(ValidatorTest, ParseThreadNumConvertsGivenNumbers)
+{
+  EXPECT_EQ(ParseThreadNum("1"), 1);
+  EXPECT_EQ(ParseThreadNum("128"), 128);
+}
+
+TEST(ValidatorTest, ParseThreadNumUsesHalfOfLogicalCoresForEmptyStrings)
+{
+  const size_t expected = std::max<size_t>(std::thread::hardware_concurrency() / 2, 1);
+  EXPECT_EQ(ParseThreadNum(""), expected);
+}
+
+TEST(ValidatorTest, ParseThreadNumExtendsMaxThreadNumWithSpares)
+{
+  constexpr size_t kInitMax = 16;
+  constexpr size_t kThreadNum = 100;
+  IDManager::SetMaxThreadNum(kInitMax);
+
+  EXPECT_EQ(ParseThreadNum(std::to_string(kThreadNum)), kThreadNum);
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kThreadNum + kSpareThreadNum);
+
+  // the maximum is never shrunk
+  EXPECT_EQ(ParseThreadNum("1"), 1);
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kThreadNum + kSpareThreadNum);
+
+  // an empty string does not change the maximum
+  EXPECT_TRUE(ParseThreadNum(""));
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kThreadNum + kSpareThreadNum);
+
+  IDManager::SetMaxThreadNum(kDefaultMaxThreadNum);
+}
+
+TEST(ValidatorTest, ParseThreadNumRejectsNumbersExceedingCapacity)
+{
+  constexpr size_t kMaxNum = kMaxThreadCapacity - kSpareThreadNum;
+  IDManager::SetMaxThreadNum(kDefaultMaxThreadNum);
+
+  EXPECT_FALSE(ParseThreadNum(std::to_string(kMaxNum + 1)));
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kDefaultMaxThreadNum);
+
+  EXPECT_EQ(ParseThreadNum(std::to_string(kMaxNum)), kMaxNum);
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kMaxThreadCapacity);
+
+  IDManager::SetMaxThreadNum(kDefaultMaxThreadNum);
+}
+
+TEST(ValidatorTest, ParseThreadNumRejectsInvalidStrings)
+{
+  EXPECT_FALSE(ParseThreadNum("0"));
+  EXPECT_FALSE(ParseThreadNum("-1"));
+  EXPECT_FALSE(ParseThreadNum("4 "));
+  EXPECT_FALSE(ParseThreadNum("18446744073709551616"));
+}
+
+TEST(ValidatorTest, ValidateThreadNumStrChecksNumbers)
+{
+  EXPECT_TRUE(ValidateThreadNumStr(kFlagName, ""));
+  EXPECT_TRUE(ValidateThreadNumStr(kFlagName, "8"));
+  EXPECT_FALSE(ValidateThreadNumStr(kFlagName, "0"));
+  EXPECT_FALSE(ValidateThreadNumStr(kFlagName, "abc"));
 }
 
 }  // namespace dbgroup::benchmark::test

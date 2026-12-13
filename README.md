@@ -26,6 +26,10 @@ git clone git@github.com:dbgroup-nagoya-u/cpp-benchmark.git
 
 ### Build Options
 
+#### Parameters for Benchmarks
+
+- `CPP_BENCH_SPARE_THREAD_NUM`: the number of thread IDs reserved in addition to worker threads for the main and background threads (default: `8`). `dbgroup::benchmark::ParseThreadNum` extends the maximum number of threads in `IDManager` of [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility) to a given number of threads plus this value if needed.
+
 #### Parameters for Unit Testing
 
 - `CPP_BENCH_BUILD_TESTS`: build unit tests for this repository if `ON` (default: `OFF`).
