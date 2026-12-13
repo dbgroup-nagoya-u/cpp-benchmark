@@ -8,7 +8,13 @@
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
 - [Usage](#usage)
     - [Linking by CMake](#linking-by-cmake)
+    - [Defining Common Command Line Options by Abseil Flags](#defining-common-command-line-options-by-abseil-flags)
     - [Preventing Compiler Optimizations](#preventing-compiler-optimizations)
+    - [Outputting Additional Metrics](#outputting-additional-metrics)
+    - [Outputting Timelines](#outputting-timelines)
+    - [Excluding Warm-up Phases](#excluding-warm-up-phases)
+    - [Pinning Worker Threads](#pinning-worker-threads)
+    - [Executing Operations in Parallel without Measurement](#executing-operations-in-parallel-without-measurement)
     - [Flowchart of User-defined Functions in RunBench](#flowchart-of-user-defined-functions-in-runbench)
     - [Definitions of Measured Values](#definitions-of-measured-values)
 - [Plotting Results](#plotting-results)
@@ -19,18 +25,19 @@
 ### Prerequisites
 
 ```bash
-sudo apt update && sudo apt install -y build-essential cmake
-cd <path_to_your_workspace>
-git clone git@github.com:dbgroup-nagoya-u/cpp-benchmark.git
+sudo apt update && sudo apt install -y \
+  build-essential \
+  cmake
 ```
 
 ### Build Options
 
 #### Parameters for Benchmarks
 
-- `CPP_BENCH_SPARE_THREAD_NUM`: the number of thread IDs reserved in addition to worker threads for the main and background threads (default: `8`). `dbgroup::benchmark::ParseThreadNum` extends the maximum number of threads in `IDManager` of [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility) to a given number of threads plus this value if needed.
-
-- `CPP_BENCH_BUILD_ABSL_FLAGS`: build `dbgroup::cpp_bench_absl`, which defines common command line options by [Abseil Flags](https://abseil.io/docs/cpp/guides/flags), if `ON` (default: `OFF`). If a parent project does not provide `absl::flags`, Abseil LTS 20260817.0 is fetched.
+- `CPP_BENCH_SPARE_THREAD_NUM`: the number of thread IDs reserved in addition to worker threads for the main and background threads (default: `8`).
+    - `dbgroup::benchmark::ParseThreadNum` extends the maximum number of threads in `IDManager` of [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility) to a given number of threads plus this value if needed.
+- `CPP_BENCH_BUILD_ABSL_FLAGS`: build `dbgroup::cpp_bench_absl`, which defines common command line options by [Abseil Flags](https://abseil.io/docs/cpp/guides/flags), if `ON` (default: `OFF`).
+    - If a parent project does not provide `absl::flags`, Abseil LTS is fetched.
 
 #### Parameters for Unit Testing
 
@@ -41,7 +48,9 @@ git clone git@github.com:dbgroup-nagoya-u/cpp-benchmark.git
 
 ```bash
 mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DCPP_BENCH_BUILD_TESTS=ON
+cmake .. \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCPP_BENCH_BUILD_TESTS=ON
 cmake --build . --parallel --config Release
 ctest -C Release
 ```
@@ -65,7 +74,7 @@ add_executable(
   [<source> ...]
 )
 target_link_libraries(<target_bin_name> PRIVATE
-  dbgroup::cpp_benchmark
+  dbgroup::cpp_bench
 )
 ```
 
