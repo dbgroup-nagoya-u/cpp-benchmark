@@ -104,6 +104,7 @@ overrides:
       - ytick
     # cspell:enable
 words:
+  - absl
   - ctest
   - dbgroup
   - endforeach

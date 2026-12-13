@@ -30,6 +30,8 @@ git clone git@github.com:dbgroup-nagoya-u/cpp-benchmark.git
 
 - `CPP_BENCH_SPARE_THREAD_NUM`: the number of thread IDs reserved in addition to worker threads for the main and background threads (default: `8`). `dbgroup::benchmark::ParseThreadNum` extends the maximum number of threads in `IDManager` of [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility) to a given number of threads plus this value if needed.
 
+- `CPP_BENCH_BUILD_ABSL_FLAGS`: build `dbgroup::cpp_bench_absl`, which defines common command line options by [Abseil Flags](https://abseil.io/docs/cpp/guides/flags), if `ON` (default: `OFF`). If a parent project does not provide `absl::flags`, Abseil LTS 20260817.0 is fetched.
+
 #### Parameters for Unit Testing
 
 - `CPP_BENCH_BUILD_TESTS`: build unit tests for this repository if `ON` (default: `OFF`).
@@ -66,6 +68,49 @@ target_link_libraries(<target_bin_name> PRIVATE
   dbgroup::cpp_benchmark
 )
 ```
+
+### Defining Common Command Line Options by Abseil Flags
+
+If `CPP_BENCH_BUILD_ABSL_FLAGS` is `ON`, `dbgroup::cpp_bench_absl` (declared in `dbgroup/benchmark/absl_flags.hpp`) defines the following command line options for settings of `Benchmarker::Builder`. Do not define options with the same names in your programs.
+
+| Option | Default | Setting |
+|---|---|---|
+| `--num_thread` | half the number of logical cores | `SetThreadNum` |
+| `--timeout` | `1h` (rounded up to seconds) | `SetTimeOut` |
+| `--seed` | a seed generated once in a process | `SetRandomSeed` |
+| `--affinity` | `none` (`compact` or `scatter`) | `SetAffinity` |
+| `--timeline_interval` | `0` (disabled; truncated to milliseconds) | `SetTimelineInterval` |
+| `--target_latency` | `kDefaultTargetLatency` | `SetTargetLatency` |
+| `--csv` | `false` | `OutputAsCSV` |
+
+```cmake
+set(CPP_BENCH_BUILD_ABSL_FLAGS ON)
+FetchContent_MakeAvailable(cpp-benchmark)
+target_link_libraries(<target_bin_name> PRIVATE
+  dbgroup::cpp_bench_absl  # also links absl::flags_parse
+)
+```
+
+```cpp
+#include <absl/flags/parse.h>
+#include <dbgroup/benchmark/absl_flags.hpp>
+
+auto
+main(int argc, char *argv[])  //
+    -> int
+{
+  ::dbgroup::benchmark::flags::AddFlagsToHelp();  // show the options with --help
+  absl::ParseCommandLine(argc, argv);
+
+  Builder builder{target, "Bench name", op_engine};
+  ::dbgroup::benchmark::flags::ApplyFlags(builder);  // set all the options
+  builder.Build()->Run();
+  return 0;
+}
+```
+
+- Accessors such as `GetThreadNum` and `GetRandomSeed` return each option for other uses (e.g., `GetThreadNum` for `ExecuteInParallel`). `GetThreadNum` and `ApplyFlags` extend the maximum number of threads in `IDManager` as `ParseThreadNum` does, because Abseil Flags does not parse default values.
+- Abseil Flags shows only the options defined in the main source file with `--help` by default. `AddFlagsToHelp` adds those of this library while keeping the other settings of `absl::FlagsUsageConfig`.
 
 ### Preventing Compiler Optimizations
 
