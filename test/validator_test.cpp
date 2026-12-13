@@ -102,6 +102,55 @@ TEST(ValidatorTest, ValidateStr2UIntRejectsOutOfRangeValues)
   EXPECT_FALSE(ValidateStr2UInt(kFlagName, "99999999999999999999999"));
 }
 
+TEST(ValidatorTest, GenerateRandomSeedGivesDifferentSeeds)
+{
+  // all the seeds are equal only with a negligible probability
+  constexpr size_t kTrialNum = 4;
+  const auto first = GenerateRandomSeed();
+  auto all_equal = true;
+  for (size_t i = 1; i < kTrialNum; ++i) {
+    all_equal &= GenerateRandomSeed() == first;
+  }
+  EXPECT_FALSE(all_equal);
+}
+
+TEST(ValidatorTest, GetDefaultThreadNumGivesHalfOfLogicalCores)
+{
+  const size_t expected = std::max<size_t>(std::thread::hardware_concurrency() / 2, 1);
+  EXPECT_EQ(GetDefaultThreadNum(), expected);
+}
+
+TEST(ValidatorTest, ReserveThreadIDsExtendsMaxThreadNumWithSpares)
+{
+  constexpr size_t kInitMax = 16;
+  constexpr size_t kThreadNum = 100;
+  IDManager::SetMaxThreadNum(kInitMax);
+
+  EXPECT_TRUE(ReserveThreadIDs(kThreadNum));
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kThreadNum + kSpareThreadNum);
+
+  // the maximum is never shrunk
+  EXPECT_TRUE(ReserveThreadIDs(1));
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kThreadNum + kSpareThreadNum);
+
+  IDManager::SetMaxThreadNum(kDefaultMaxThreadNum);
+}
+
+TEST(ValidatorTest, ReserveThreadIDsRejectsNumbersExceedingCapacity)
+{
+  constexpr size_t kMaxNum = kMaxThreadCapacity - kSpareThreadNum;
+  IDManager::SetMaxThreadNum(kDefaultMaxThreadNum);
+
+  EXPECT_FALSE(ReserveThreadIDs(kMaxNum + 1));
+  EXPECT_FALSE(ReserveThreadIDs(std::numeric_limits<size_t>::max()));
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kDefaultMaxThreadNum);
+
+  EXPECT_TRUE(ReserveThreadIDs(kMaxNum));
+  EXPECT_EQ(IDManager::GetMaxThreadNum(), kMaxThreadCapacity);
+
+  IDManager::SetMaxThreadNum(kDefaultMaxThreadNum);
+}
+
 TEST(ValidatorTest, ParseRandomSeedConvertsGivenSeeds)
 {
   constexpr auto kMax = std::numeric_limits<size_t>::max();
@@ -197,8 +246,7 @@ TEST(ValidatorTest, ParseThreadNumConvertsGivenNumbers)
 
 TEST(ValidatorTest, ParseThreadNumUsesHalfOfLogicalCoresForEmptyStrings)
 {
-  const size_t expected = std::max<size_t>(std::thread::hardware_concurrency() / 2, 1);
-  EXPECT_EQ(ParseThreadNum(""), expected);
+  EXPECT_EQ(ParseThreadNum(""), GetDefaultThreadNum());
 }
 
 TEST(ValidatorTest, ParseThreadNumExtendsMaxThreadNumWithSpares)
