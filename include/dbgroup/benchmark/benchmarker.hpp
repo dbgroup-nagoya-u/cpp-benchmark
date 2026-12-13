@@ -21,12 +21,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cinttypes>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <deque>
 #include <exception>
+#include <format>
 #include <functional>
 #include <future>
 #include <iostream>
@@ -41,8 +40,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-// #include <format>
-// #include <locale>
 
 // our libraries
 #include <dbgroup/benchmark/stop_watch.hpp>
@@ -320,7 +317,7 @@ class Benchmarker
     size_t thread_num_{1};
 
     /// @brief Targets for calculating percentile latency.
-    std::vector<double> target_latency_{kDefaultLatency};
+    std::vector<double> target_latency_{kDefaultTargetLatency.begin(), kDefaultTargetLatency.end()};
 
     /// @brief Seconds to timeout.
     size_t timeout_in_sec_{3600};
@@ -509,10 +506,6 @@ class Benchmarker
   /*##########################################################################*
    * Internal constants
    *##########################################################################*/
-
-  /// @brief Targets for calculating percentile latency.
-  static constexpr auto kDefaultLatency  //
-      = {0.0, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 0.999, 0.9999, 1.0};
 
   /// @brief The ratio of a short last interval to be merged into the previous
   /// one (e.g., a fraction after a timeout that is a multiple of intervals).
@@ -808,9 +801,6 @@ class Benchmarker
     return ops;
   }
 
-  // printf is used for outputs with thousands separators
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
-
   /**
    * @brief Compute a throughput score and output it to stdout.
    *
@@ -820,32 +810,14 @@ class Benchmarker
   LogThroughput(  //
       const StopWatches& stop_watches) const
   {
-    // constexpr auto* kOutFormat = "  {:10}: {:17.2Lf}\n";
-    // constexpr auto* kCsvFormat = "Throughput,{},Avg,{}\n";
-    // auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
-    //   const auto throughput = GetThroughput(sw);
-    //   if (output_as_csv_) {
-    //     std::cout << std::format(kCsvFormat, type_name, throughput);
-    //   } else {
-    //     std::cout << std::format(std::locale(""), kOutFormat, type_name, throughput);
-    //   }
-    // };
-
-    constexpr auto* kOutFormat = "  %-10s: %'17.2f\n";
-    constexpr auto* kCsvFormat = "Throughput,%s,Avg,%f\n";
-    auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
+    auto output = [&](const StopWatch& sw, const std::string_view type_name) {
       const auto throughput = GetThroughput(sw);
-      const std::string tn{type_name};
-      const auto* cstr = tn.c_str();
       if (output_as_csv_) {
-        printf(kCsvFormat, cstr, throughput);
+        Print("Throughput,{},Avg,{:f}\n", type_name, throughput);
       } else {
-        printf(kOutFormat, cstr, throughput);
+        Print("  {:10}: {:17.2Lf}\n", type_name, throughput);
       }
     };
-
-    // use thousands separators only for outputs in text
-    const component::NumericLocale locale{!output_as_csv_};
 
     Log("Throughput [OPS/s]:");
     StopWatch total{};
@@ -873,35 +845,16 @@ class Benchmarker
   {
     constexpr size_t kPercent = 100;
 
-    // constexpr auto* kOutFormat = "    {:6.2f}: {:15L}\n";
-    // constexpr auto* kCsvFormat = "Latency,{},{},{}\n";
-    // auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
-    //   Log(std::format("  {}:", type_name));
-    //   for (const auto& q : target_latency_) {
-    //     if (output_as_csv_) {
-    //       std::cout << std::format(kCsvFormat, type_name, q, sw.Quantile(q));
-    //     } else {
-    //       std::cout << std::format(std::locale(""), kOutFormat, kPercent * q, sw.Quantile(q));
-    //     }
-    //   }
-    // };
-
-    constexpr auto* kOutFormat = "    %6.2f: %'15zu\n";
-    constexpr auto* kCsvFormat = "Latency,%s,%g,%zu\n";
-    auto output = [&](const StopWatch& sw, const std::string_view& type_name) {
-      const std::string tn{type_name};
-      Log("  " + tn + ":");
-      for (const auto& q : target_latency_) {
+    auto output = [&](const StopWatch& sw, const std::string_view type_name) {
+      Log(std::format("  {}:", type_name));
+      for (const auto q : target_latency_) {
         if (output_as_csv_) {
-          printf(kCsvFormat, tn.c_str(), q, sw.Quantile(q));
+          Print("Latency,{},{:g},{}\n", type_name, q, sw.Quantile(q));
         } else {
-          printf(kOutFormat, kPercent * q, sw.Quantile(q));
+          Print("    {:6.2f}: {:15L}\n", kPercent * q, sw.Quantile(q));
         }
       }
     };
-
-    // use thousands separators only for outputs in text
-    const component::NumericLocale locale{!output_as_csv_};
 
     Log("Percentile Latency [ns]:");
     StopWatch total{};
@@ -929,11 +882,7 @@ class Benchmarker
   LogPhaseThroughput(  //
       const std::map<size_t, StopWatches>& phases) const
   {
-    constexpr auto* kOutFormat = "  %-14s: %'17.2f\n";
-    constexpr auto* kCsvFormat = "PhaseThroughput,%s,%zu,%f\n";
-
-    // use thousands separators only for outputs in text
-    const component::NumericLocale locale{!output_as_csv_};
+    constexpr auto* kCsvFormat = "PhaseThroughput,{},{},{:f}\n";
 
     const auto& executed = ExecutedOPs(std::views::values(phases));
     Log("Throughput by Phase [OPS/s]:");
@@ -942,16 +891,16 @@ class Benchmarker
       for (const auto op_id : executed) {
         total += sws[op_id];
         if (output_as_csv_) {
-          const std::string tn{OperationEngine::EnumToString(static_cast<OPType>(op_id))};
-          printf(kCsvFormat, tn.c_str(), phase, sws[op_id] ? GetThroughput(sws[op_id]) : 0.0);
+          const auto type_name = OperationEngine::EnumToString(static_cast<OPType>(op_id));
+          Print(kCsvFormat, type_name, phase, sws[op_id] ? GetThroughput(sws[op_id]) : 0.0);
         }
       }
       const auto throughput = total ? GetThroughput(total) : 0.0;
       if (output_as_csv_) {
-        printf(kCsvFormat, "Total", phase, throughput);
+        Print(kCsvFormat, "Total", phase, throughput);
       } else {
         const auto label = std::to_string(phase) + (phase < warm_up_phase_num_ ? " (warm-up)" : "");
-        printf(kOutFormat, label.c_str(), throughput);
+        Print("  {:14}: {:17.2Lf}\n", label, throughput);
       }
     }
   }
@@ -969,10 +918,9 @@ class Benchmarker
   {
     if (!output_as_csv_) return;
 
-    constexpr auto* kCsvFormat = "PhaseLatency(%g),%s,%zu,%zu\n";
-    auto output = [&](const StopWatch& sw, const std::string& type_name, const size_t phase) {
-      for (const auto& q : target_latency_) {
-        printf(kCsvFormat, q, type_name.c_str(), phase, sw.Quantile(q));
+    auto output = [&](const StopWatch& sw, const std::string_view type_name, const size_t phase) {
+      for (const auto q : target_latency_) {
+        Print("PhaseLatency({:g}),{},{},{}\n", q, type_name, phase, sw.Quantile(q));
       }
     };
 
@@ -982,7 +930,7 @@ class Benchmarker
         const auto& sw = sws[op_id];
         if (!sw) continue;
 
-        output(sw, std::string{OperationEngine::EnumToString(static_cast<OPType>(op_id))}, phase);
+        output(sw, OperationEngine::EnumToString(static_cast<OPType>(op_id)), phase);
         total += sw;
       }
       if (total) {
@@ -1006,13 +954,7 @@ class Benchmarker
       const std::vector<double>& ends,
       const Clock_t::time_point first_end) const
   {
-    constexpr auto* kOutFormat = "  %8.3f s: %'17.2f\n";
-    constexpr auto* kCsvFormat = "ThroughputTimeline,%s,%.3f,%f\n";
-    constexpr auto* kOutEndFormat = "  (the first worker finished at %.3f s)\n";
-    constexpr auto* kCsvEndFormat = "FirstWorkerEnd,Total,Time,%.3f\n";
-
-    // use thousands separators only for outputs in text
-    const component::NumericLocale locale{!output_as_csv_};
+    constexpr auto* kCsvFormat = "ThroughputTimeline,{},{:.3f},{:f}\n";
 
     const auto& executed = ExecutedOPs(timeline);
     Log("Throughput Timeline [OPS/s]:");
@@ -1025,15 +967,15 @@ class Benchmarker
         const auto exec_num = timeline[k][op_id].GetExecNum();
         total += exec_num;
         if (output_as_csv_) {
-          const std::string tn{OperationEngine::EnumToString(static_cast<OPType>(op_id))};
-          printf(kCsvFormat, tn.c_str(), ends[k], static_cast<double>(exec_num) / len);
+          const auto type_name = OperationEngine::EnumToString(static_cast<OPType>(op_id));
+          Print(kCsvFormat, type_name, ends[k], static_cast<double>(exec_num) / len);
         }
       }
       const auto throughput = static_cast<double>(total) / len;
       if (output_as_csv_) {
-        printf(kCsvFormat, "Total", ends[k], throughput);
+        Print(kCsvFormat, "Total", ends[k], throughput);
       } else {
-        printf(kOutFormat, ends[k], throughput);
+        Print("  {:8.3f} s: {:17.2Lf}\n", ends[k], throughput);
       }
     }
 
@@ -1041,7 +983,11 @@ class Benchmarker
     if (first_end != Clock_t::time_point::max()) {
       using Sec = std::chrono::duration<double>;
       const auto sec = std::chrono::duration_cast<Sec>(first_end - start_time_).count();
-      printf(output_as_csv_ ? kCsvEndFormat : kOutEndFormat, sec);
+      if (output_as_csv_) {
+        Print("FirstWorkerEnd,Total,Time,{:.3f}\n", sec);
+      } else {
+        Print("  (the first worker finished at {:.3f} s)\n", sec);
+      }
     }
   }
 
@@ -1060,10 +1006,9 @@ class Benchmarker
   {
     if (!output_as_csv_) return;
 
-    constexpr auto* kCsvFormat = "LatencyTimeline(%g),%s,%.3f,%zu\n";
-    auto output = [&](const StopWatch& sw, const std::string& type_name, const double end) {
-      for (const auto& q : target_latency_) {
-        printf(kCsvFormat, q, type_name.c_str(), end, sw.Quantile(q));
+    auto output = [&](const StopWatch& sw, const std::string_view type_name, const double end) {
+      for (const auto q : target_latency_) {
+        Print("LatencyTimeline({:g}),{},{:.3f},{}\n", q, type_name, end, sw.Quantile(q));
       }
     };
 
@@ -1073,7 +1018,7 @@ class Benchmarker
         const auto& sw = timeline[k][op_id];
         if (!sw) continue;
 
-        output(sw, std::string{OperationEngine::EnumToString(static_cast<OPType>(op_id))}, ends[k]);
+        output(sw, OperationEngine::EnumToString(static_cast<OPType>(op_id)), ends[k]);
         total += sw;
       }
       if (total) {
@@ -1091,29 +1036,22 @@ class Benchmarker
   LogMetrics(  //
       const std::vector<std::vector<Measurement>>& measurements) const
   {
-    constexpr auto* kOutUIntFormat = "  %-10s: %'17" PRIu64 "\n";
-    constexpr auto* kOutFloatFormat = "  %-10s: %'17.2f\n";
-    constexpr auto* kCsvUIntFormat = "%s,%s,%s,%" PRIu64 "\n";
-    constexpr auto* kCsvFloatFormat = "%s,%s,%s,%.15g\n";
     auto output = [&](const std::string& name, const std::string& label, const Measurement& m) {
       if (const auto* val = std::get_if<uint64_t>(&m.value)) {
         if (output_as_csv_) {
-          printf(kCsvUIntFormat, name.c_str(), m.op.c_str(), m.stat.c_str(), *val);
+          Print("{},{},{},{}\n", name, m.op, m.stat, *val);
         } else {
-          printf(kOutUIntFormat, label.c_str(), *val);
+          Print("  {:10}: {:17L}\n", label, *val);
         }
       } else {
         const auto fval = std::get<double>(m.value);
         if (output_as_csv_) {
-          printf(kCsvFloatFormat, name.c_str(), m.op.c_str(), m.stat.c_str(), fval);
+          Print("{},{},{},{:.15g}\n", name, m.op, m.stat, fval);
         } else {
-          printf(kOutFloatFormat, label.c_str(), fval);
+          Print("  {:10}: {:17.2Lf}\n", label, fval);
         }
       }
     };
-
-    // use thousands separators only for outputs in text
-    const component::NumericLocale locale{!output_as_csv_};
 
     for (size_t i = 0; i < metrics_.size(); ++i) {
       const auto& [name, unit, func] = metrics_[i];
@@ -1153,7 +1091,24 @@ class Benchmarker
     }
   }
 
-  // NOLINTEND(cppcoreguidelines-pro-type-vararg,hicpp-vararg)
+  /**
+   * @brief Output formatted values to stdout.
+   *
+   * The `L` option in replacement fields (e.g., `{:17.2Lf}`) separates every
+   * three digits by commas regardless of the global locale.
+   *
+   * @tparam Args Types of values.
+   * @param fmt A format string.
+   * @param args Values to be formatted.
+   */
+  template <class... Args>
+  static void
+  Print(  //
+      const std::format_string<Args...> fmt,
+      Args&&... args)
+  {
+    std::cout << std::format(component::GetNumericLocale(), fmt, std::forward<Args>(args)...);
+  }
 
   /*##########################################################################*
    * Internal member variables

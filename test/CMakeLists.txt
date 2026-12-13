@@ -36,7 +36,7 @@ if(DBGROUP_SANITIZER_FLAGS)
   set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${DBGROUP_SANITIZER_LINK_FLAGS}")
 
   # instrument our dependencies built in the parent directory
-  foreach(DBGROUP_DEP_TARGET cpp_utility)
+  foreach(DBGROUP_DEP_TARGET cpp_utility cpp_bench_absl)
     if(TARGET ${DBGROUP_DEP_TARGET})
       target_compile_options(${DBGROUP_DEP_TARGET} PRIVATE ${DBGROUP_SANITIZER_FLAGS})
     endif()
@@ -122,3 +122,11 @@ ADD_DBGROUP_TEST("affinity_test")
 ADD_DBGROUP_TEST("timeline_test")
 ADD_DBGROUP_TEST("phase_test")
 ADD_DBGROUP_TEST("numeric_locale_test")
+ADD_DBGROUP_TEST("validator_test")
+
+if(${CPP_BENCH_BUILD_ABSL_FLAGS})
+  ADD_DBGROUP_TEST("absl_flags_test")
+  target_link_libraries(absl_flags_test PRIVATE
+    dbgroup::cpp_bench_absl
+  )
+endif()

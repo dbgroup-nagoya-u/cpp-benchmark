@@ -18,80 +18,67 @@
 #define DBGROUP_BENCHMARK_COMPONENT_NUMERIC_LOCALE_HPP_
 
 // C++ standard libraries
-#include <clocale>
+#include <locale>
 #include <string>
 
 namespace dbgroup::benchmark::component
 {
+/*############################################################################*
+ * Numeric formats for outputs in text
+ *############################################################################*/
+
 /**
- * @brief A class for switching the numeric locale in a scope.
+ * @brief A numeric facet to separate every three digits by commas.
  *
- * This class switches `LC_NUMERIC` to use thousands separators in `printf`
- * (e.g., `%'.2f`) and restores the original locale when destroyed. Note that
- * `setlocale` affects the whole process, so this class must be used only while
- * no other threads use locales (e.g., in outputs after measurement).
+ * This facet only changes thousands separators, so the other formats (e.g.,
+ * the decimal point) follow the classic "C" locale.
  */
-class NumericLocale
+class ThousandsSeparator : public std::numpunct<char>
 {
- public:
+ protected:
   /*##########################################################################*
-   * Public constructors and assignment operators
+   * Internal utilities
    *##########################################################################*/
 
   /**
-   * @brief Switch the numeric locale if enabled.
-   *
-   * @param enabled A flag for switching the locale (e.g., only in text).
+   * @return A comma as thousands separators.
    */
-  explicit NumericLocale(  //
-      const bool enabled)
+  [[nodiscard]]
+  auto
+  do_thousands_sep() const  //
+      -> char override
   {
-    if (!enabled) return;
-
-    // NOLINTBEGIN(concurrency-mt-unsafe,cert-err33-c)
-    if (const auto* cur = setlocale(LC_NUMERIC, nullptr); cur) {
-      orig_locale_ = cur;
-    }
-    setlocale(LC_NUMERIC, kLocale);
-    // NOLINTEND(concurrency-mt-unsafe,cert-err33-c)
+    return ',';
   }
-
-  // forbid copying/moving
-  NumericLocale(NumericLocale&&) = delete;
-  NumericLocale(const NumericLocale&) = delete;
-  auto operator=(NumericLocale&&) -> NumericLocale& = delete;
-  auto operator=(const NumericLocale&) -> NumericLocale& = delete;
-
-  /*##########################################################################*
-   * Public destructors
-   *##########################################################################*/
 
   /**
-   * @brief Restore the original numeric locale.
-   *
+   * @return Groups of three digits.
    */
-  ~NumericLocale()
+  [[nodiscard]]
+  auto
+  do_grouping() const  //
+      -> std::string override
   {
-    if (orig_locale_.empty()) return;
-
-    setlocale(LC_NUMERIC, orig_locale_.c_str());  // NOLINT(concurrency-mt-unsafe,cert-err33-c)
+    return "\3";
   }
-
- private:
-  /*##########################################################################*
-   * Internal constants
-   *##########################################################################*/
-
-  /// @brief A locale with thousands separators.
-  static constexpr auto* kLocale = "en_US.UTF-8";
-
-  /*##########################################################################*
-   * Internal member variables
-   *##########################################################################*/
-
-  /// @brief The original numeric locale (empty if not switched).
-  std::string orig_locale_{};
 };
+
+/**
+ * @return A locale to use thousands separators in `std::format` with the `L`
+ * option (e.g., `{:L}` formats `1234567` as `1,234,567`).
+ * @note Unlike `setlocale`, this locale does not depend on locales installed
+ * in the system and does not change the global locale.
+ */
+inline auto
+GetNumericLocale()  //
+    -> const std::locale&
+{
+  // a locale takes the ownership of the facet
+  static const std::locale loc{
+      std::locale::classic(), new ThousandsSeparator{},  // NOLINT(cppcoreguidelines-owning-memory)
+  };
+  return loc;
+}
 
 }  // namespace dbgroup::benchmark::component
 

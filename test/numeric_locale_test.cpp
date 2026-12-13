@@ -18,8 +18,9 @@
 #include "dbgroup/benchmark/component/numeric_locale.hpp"
 
 // C++ standard libraries
-#include <clocale>
-#include <string>
+#include <cstdint>
+#include <format>
+#include <locale>
 
 // external libraries
 #include <gtest/gtest.h>
@@ -27,44 +28,42 @@
 namespace dbgroup::benchmark::component::test
 {
 /*############################################################################*
- * Global utilities
- *############################################################################*/
-
-/**
- * @return The current numeric locale.
- */
-auto
-CurrentLocale()  //
-    -> std::string
-{
-  return setlocale(LC_NUMERIC, nullptr);  // NOLINT(concurrency-mt-unsafe)
-}
-
-/*############################################################################*
  * Unit test definitions
  *############################################################################*/
 
-TEST(NumericLocaleTest, LocaleIsSwitchedAndRestoredIfEnabled)
+TEST(NumericLocaleTest, IntegersAreSeparatedByCommas)
 {
-  const auto orig = CurrentLocale();
-  {
-    const NumericLocale locale{true};
-    if (CurrentLocale() == orig) {
-      GTEST_SKIP() << "en_US.UTF-8 is not available.";
-    }
-    EXPECT_EQ(CurrentLocale(), "en_US.UTF-8");
-  }
-  EXPECT_EQ(CurrentLocale(), orig);
+  const auto& loc = GetNumericLocale();
+  EXPECT_EQ(std::format(loc, "{:L}", 0), "0");
+  EXPECT_EQ(std::format(loc, "{:L}", 999), "999");
+  EXPECT_EQ(std::format(loc, "{:L}", 1000), "1,000");
+  EXPECT_EQ(std::format(loc, "{:L}", uint64_t{1234567}), "1,234,567");
+  EXPECT_EQ(std::format(loc, "{:L}", -1234567), "-1,234,567");
+  EXPECT_EQ(std::format(loc, "{:12L}", 1234567), "   1,234,567");
 }
 
-TEST(NumericLocaleTest, LocaleIsNotSwitchedIfDisabled)
+TEST(NumericLocaleTest, FloatsUseCommasOnlyInIntegerParts)
 {
-  const auto orig = CurrentLocale();
-  {
-    const NumericLocale locale{false};
-    EXPECT_EQ(CurrentLocale(), orig);
-  }
-  EXPECT_EQ(CurrentLocale(), orig);
+  const auto& loc = GetNumericLocale();
+  EXPECT_EQ(std::format(loc, "{:.2Lf}", 1234567.891), "1,234,567.89");
+  EXPECT_EQ(std::format(loc, "{:.2Lf}", 0.5), "0.50");
+  EXPECT_EQ(std::format(loc, "{:14.2Lf}", 1234.5), "      1,234.50");
+}
+
+TEST(NumericLocaleTest, FormatsWithoutLOptionAreNotChanged)
+{
+  const auto& loc = GetNumericLocale();
+  EXPECT_EQ(std::format(loc, "{}", 1234567), "1234567");
+  EXPECT_EQ(std::format(loc, "{:f}", 1234.5), "1234.500000");
+  EXPECT_EQ(std::format(loc, "{:g}", 0.0001), "0.0001");
+}
+
+TEST(NumericLocaleTest, GlobalLocaleIsNotChanged)
+{
+  const auto orig = std::locale{}.name();
+  [[maybe_unused]] const auto& loc = GetNumericLocale();
+  EXPECT_EQ(std::locale{}.name(), orig);
+  EXPECT_EQ(std::format("{:L}", 1234567), "1234567");
 }
 
 }  // namespace dbgroup::benchmark::component::test

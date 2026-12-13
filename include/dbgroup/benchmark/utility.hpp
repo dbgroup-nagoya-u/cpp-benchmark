@@ -18,6 +18,7 @@
 #define DBGROUP_BENCHMARK_UTILITY_HPP_
 
 // C++ standard libraries
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -30,6 +31,14 @@
 
 namespace dbgroup::benchmark
 {
+/*############################################################################*
+ * Global constants
+ *############################################################################*/
+
+/// @brief Default percentiles for measuring latency.
+inline constexpr std::array kDefaultTargetLatency  //
+    = {0.0001, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99, 0.999, 0.9999};
+
 /*############################################################################*
  * Concepts for benchmark implementations
  *############################################################################*/

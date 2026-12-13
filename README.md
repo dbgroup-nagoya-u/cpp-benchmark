@@ -1,6 +1,6 @@
 # C++ Benchmarker
 
-[![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml) [![Ubuntu 22.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_22.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_22.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml)
+[![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml)
 
 - [Build](#build)
     - [Prerequisites](#prerequisites)
@@ -8,7 +8,13 @@
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
 - [Usage](#usage)
     - [Linking by CMake](#linking-by-cmake)
+    - [Defining Common Command Line Options by Abseil Flags](#defining-common-command-line-options-by-abseil-flags)
     - [Preventing Compiler Optimizations](#preventing-compiler-optimizations)
+    - [Outputting Additional Metrics](#outputting-additional-metrics)
+    - [Outputting Timelines](#outputting-timelines)
+    - [Excluding Warm-up Phases](#excluding-warm-up-phases)
+    - [Pinning Worker Threads](#pinning-worker-threads)
+    - [Executing Operations in Parallel without Measurement](#executing-operations-in-parallel-without-measurement)
     - [Flowchart of User-defined Functions in RunBench](#flowchart-of-user-defined-functions-in-runbench)
     - [Definitions of Measured Values](#definitions-of-measured-values)
 - [Plotting Results](#plotting-results)
@@ -19,12 +25,19 @@
 ### Prerequisites
 
 ```bash
-sudo apt update && sudo apt install -y build-essential cmake
-cd <path_to_your_workspace>
-git clone git@github.com:dbgroup-nagoya-u/cpp-benchmark.git
+sudo apt update && sudo apt install -y \
+  build-essential \
+  cmake
 ```
 
 ### Build Options
+
+#### Parameters for Benchmarks
+
+- `CPP_BENCH_SPARE_THREAD_NUM`: the number of thread IDs reserved in addition to worker threads for the main and background threads (default: `8`).
+    - `dbgroup::benchmark::ParseThreadNum` extends the maximum number of threads in `IDManager` of [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility) to a given number of threads plus this value if needed.
+- `CPP_BENCH_BUILD_ABSL_FLAGS`: build `dbgroup::cpp_bench_absl`, which defines common command line options by [Abseil Flags](https://abseil.io/docs/cpp/guides/flags), if `ON` (default: `OFF`).
+    - If a parent project does not provide `absl::flags`, Abseil LTS is fetched.
 
 #### Parameters for Unit Testing
 
@@ -35,7 +48,9 @@ git clone git@github.com:dbgroup-nagoya-u/cpp-benchmark.git
 
 ```bash
 mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DCPP_BENCH_BUILD_TESTS=ON
+cmake .. \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCPP_BENCH_BUILD_TESTS=ON
 cmake --build . --parallel --config Release
 ctest -C Release
 ```
@@ -59,9 +74,52 @@ add_executable(
   [<source> ...]
 )
 target_link_libraries(<target_bin_name> PRIVATE
-  dbgroup::cpp_benchmark
+  dbgroup::cpp_bench
 )
 ```
+
+### Defining Common Command Line Options by Abseil Flags
+
+If `CPP_BENCH_BUILD_ABSL_FLAGS` is `ON`, `dbgroup::cpp_bench_absl` (declared in `dbgroup/benchmark/absl_flags.hpp`) defines the following command line options for settings of `Benchmarker::Builder`. Do not define options with the same names in your programs.
+
+| Option | Default | Setting |
+|---|---|---|
+| `--num_thread` | half the number of logical cores | `SetThreadNum` |
+| `--timeout` | `1h` (rounded up to seconds) | `SetTimeOut` |
+| `--seed` | a seed generated once in a process | `SetRandomSeed` |
+| `--affinity` | `none` (`compact` or `scatter`) | `SetAffinity` |
+| `--timeline_interval` | `0` (disabled; truncated to milliseconds) | `SetTimelineInterval` |
+| `--target_latency` | `kDefaultTargetLatency` | `SetTargetLatency` |
+| `--csv` | `false` | `OutputAsCSV` |
+
+```cmake
+set(CPP_BENCH_BUILD_ABSL_FLAGS ON)
+FetchContent_MakeAvailable(cpp-benchmark)
+target_link_libraries(<target_bin_name> PRIVATE
+  dbgroup::cpp_bench_absl  # also links absl::flags_parse
+)
+```
+
+```cpp
+#include <absl/flags/parse.h>
+#include <dbgroup/benchmark/absl_flags.hpp>
+
+auto
+main(int argc, char *argv[])  //
+    -> int
+{
+  ::dbgroup::benchmark::flags::AddFlagsToHelp();  // show the options with --help
+  absl::ParseCommandLine(argc, argv);
+
+  Builder builder{target, "Bench name", op_engine};
+  ::dbgroup::benchmark::flags::ApplyFlags(builder);  // set all the options
+  builder.Build()->Run();
+  return 0;
+}
+```
+
+- Accessors such as `GetThreadNum` and `GetRandomSeed` return each option for other uses (e.g., `GetThreadNum` for `ExecuteInParallel`). `GetThreadNum` and `ApplyFlags` extend the maximum number of threads in `IDManager` as `ParseThreadNum` does, because Abseil Flags does not parse default values.
+- Abseil Flags shows only the options defined in the main source file with `--help` by default. `AddFlagsToHelp` adds those of this library while keeping the other settings of `absl::FlagsUsageConfig`.
 
 ### Preventing Compiler Optimizations
 
@@ -179,6 +237,7 @@ builder.SetAffinity(::dbgroup::thread::AffinityPolicy::kCompact);
 - Logical CPUs are restricted to those allowed for the process (e.g., by `numactl` or `taskset`). If there are more workers than logical CPUs, the remaining workers are pinned in the same order again, which is useful for testing oversubscription.
 - Each worker pins itself before `Target::SetUpForWorker`, so its thread-local data are allocated on its NUMA node. The main thread is not pinned.
 - If the CPU topology is unavailable (e.g., on platforms other than Linux), workers are not pinned, and `...Skip pinning workers: CPU topology is unavailable.` is output in text format.
+- `dbgroup::benchmark::ParseAffinityPolicy` (`dbgroup::thread::ParseAffinityPolicy` of cpp-utility, exported by `dbgroup/benchmark/validator.hpp`) converts the name of a policy (`none`, `compact`, or `scatter`) into `AffinityPolicy`, and `dbgroup::benchmark::ValidateAffinityPolicy` checks such a name given as a command line argument by [gflags](https://github.com/gflags/gflags) (e.g., `DEFINE_validator(affinity, &::dbgroup::benchmark::ValidateAffinityPolicy)`).
 
 ### Executing Operations in Parallel without Measurement
 
@@ -223,7 +282,7 @@ flowchart TD
 This benchmarker is designed to compare the relative performance of operations whose latency ranges from hundreds of nanoseconds to several microseconds.
 
 - **Latency**: Each worker measures only the duration of each `Target::Execute` call. Preparation for each operation (i.e., generating it with `OperationEngine::OPIter`) is excluded from measurements because it depends on workloads. If `Target::Execute` returns `n > 1` (e.g., the number of records read by a scan), the measured duration divided by `n` is recorded as the latency of `n` executions.
-- **Percentile latency**: Latency is recorded in a fixed-size sketch based on DDSketch, so percentiles are approximate with a relative error of about 0.7%.
+- **Percentile latency**: Latency is recorded in a fixed-size sketch based on DDSketch, so percentiles are approximate with a relative error of about 0.7%. Percentiles are given by `Builder::SetTargetLatency` (default: `dbgroup::benchmark::kDefaultTargetLatency`, i.e., `0.0001,0.25,0.5,0.75,0.9,0.95,0.99,0.999,0.9999`), where `0` and `1.0` give the exact minimum and maximum. `dbgroup::benchmark::ParseTargetLatency` (defined in `dbgroup/benchmark/validator.hpp`) converts such a comma-separated list given as a command line argument.
 - **Throughput**: The total number of executions is divided by the average measured duration per worker (i.e., the sum of measured durations divided by the number of workers). Thus, throughput is another view of average latency rather than wall-clock throughput, and it is intended for relative comparisons. Throughput of each operation type is computed only from the measured durations of that type, so the sum of them does not necessarily equal the total throughput.
 - **Timeline**: Intervals start when workers start measurement, and each operation is counted in the interval where it starts (i.e., where the previous operation of the same worker ended). Throughput in each interval is the number of executions divided by the length of the interval (i.e., wall-clock throughput), unlike overall throughput. Thus, overall throughput is not equal to the average of throughput in intervals.
 - **Termination**: Each worker stops when its `OperationEngine::OPIter` runs out of operations (e.g., in workloads that build or destroy an index) or when a timeout expires (see `Builder::SetTimeOut`), whichever comes first. When the timeout expires, each worker stops after completing its current operation. Note that if some workers finish earlier than others, the remaining workers run with lower contention. Thus, in workloads measured until a timeout, let `OperationEngine::OPIter` generate enough operations so that no worker runs out of them before the timeout.
