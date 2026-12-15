@@ -556,8 +556,8 @@ def build_runs(config: Config) -> list[Run]:
 def query_binary(bench_bin: Path, flag: str, check: bool = True) -> str:
     """Return the standard output of a benchmark binary with a flag.
 
-    Abseil exits with an error after outputting help messages, so set `check` to `False` for
-    them.
+    Abseil and gflags exit with an error after outputting help messages, so set `check` to
+    `False` for them.
     """
     try:
         result = subprocess.run([str(bench_bin), flag], capture_output=True, text=True, check=check)
@@ -568,8 +568,9 @@ def query_binary(bench_bin: Path, flag: str, check: bool = True) -> str:
 
 def validate_config(bench_bin: Path, config: Config) -> None:
     """Check competitors and CLI options in a config file with a benchmark binary."""
+    # Abseil lists flags as `--name (...)` and gflags as `-name (...)`
     flags = set(
-        re.findall(r"^\s+--(\w+) \(", query_binary(bench_bin, "--helpfull", check=False), re.M)
+        re.findall(r"^\s+--?(\w+) \(", query_binary(bench_bin, "--helpfull", check=False), re.M)
     )
     if not flags:
         raise ConfigError(f"cannot read CLI options from `{bench_bin} --helpfull`")

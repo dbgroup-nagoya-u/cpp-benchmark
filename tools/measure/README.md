@@ -69,7 +69,7 @@ timeout: 1h
 
 The command runs the benchmark binary with `--csv` for every combination of the values of `params` and CLI options, `repeat` times each.
 
-- CLI options are given as `--<name>=<value>` (or `--<name>` for `true`) and checked with `--helpfull` of the binary before measurement. `--csv` is given by the command, and flags defined by Abseil (e.g., `--flagfile`) cannot be given.
+- CLI options are given as `--<name>=<value>` (or `--<name>` for `true`) and checked with `--helpfull` of the binary (Abseil or gflags) before measurement. `--csv` is given by the command, and flags defined by Abseil (e.g., `--flagfile`) cannot be given.
 - Give options that affect performance (e.g., `num_thread`) even if they are default ones, so that the results show them.
 - The command overrides fields of the template with parameters, and gives the generated input files to the binary as temporary files. Without `template` (and parameters switching templates), the binary runs without input files.
 
