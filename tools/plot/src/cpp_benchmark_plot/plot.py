@@ -129,6 +129,9 @@ COLUMN_REFERENCE = "$"
 # condition values selecting extreme values of columns among rows satisfying the other conditions
 EXTREMES = {"max()": "max", "min()": "min"}
 
+# a condition: a column, an operator, and comma-separated values (e.g., `thread<=$cpus`)
+CONDITION_PATTERN = re.compile(r"(?P<col>[^!<>=]+)(?P<op>!=|<=|>=|=|<|>)(?P<values>.*)")
+
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
 
@@ -910,30 +913,69 @@ def trim_timeline(
     return merged.drop(columns=[cutoff])
 
 
-def match_value(
+def parse_condition(
+    cond: str,
+) -> tuple[str, str, list[str]] | None:
+    """Split a condition into a column, an operator, and values (None if invalid)."""
+    m = CONDITION_PATTERN.fullmatch(cond)
+    return (m["col"], m["op"], m["values"].split(",")) if m else None
+
+
+def condition_target(
     df: pd.DataFrame,
     col: str,
     value: str,
     cond: str,
-) -> np.ndarray:
-    """Return a mask of rows whose values in a column match a value of a condition."""
+) -> Any:
+    """Return a value of a condition for a column, or values for each row with `$COL`."""
     numeric = pd.api.types.is_numeric_dtype(df[col])
     if value in EXTREMES:
         if not numeric:
             raise ValueError(f"'{col}' is not numeric for {value}: {cond}")
-        return np.isclose(df[col], getattr(df[col], EXTREMES[value])())
+        return getattr(df[col], EXTREMES[value])()
     if value.startswith(COLUMN_REFERENCE):
         other = value[len(COLUMN_REFERENCE) :]
         if other not in df.columns:
             raise ValueError(f"unknown column in {cond}: {other} (columns: {list(df.columns)})")
         if numeric and pd.api.types.is_numeric_dtype(df[other]):
-            return np.isclose(df[col], df[other])
-        return (df[col].map(format_value) == df[other].map(format_value)).to_numpy()
+            return df[other].to_numpy()
+        if numeric:
+            raise ValueError(f"'{col}' is numeric, but '{other}' is not: {cond}")
+        return df[other].map(format_value).to_numpy()
     if numeric:
         if not is_number(value):
             raise ValueError(f"'{col}' is numeric, but the condition is not: {cond}")
-        return np.isclose(df[col], float(value))
-    return (df[col] == value).to_numpy()
+        return float(value)
+    return value
+
+
+def match_condition(
+    df: pd.DataFrame,
+    col: str,
+    op: str,
+    values: list[str],
+    cond: str,
+) -> np.ndarray:
+    """Return a mask of rows satisfying a condition."""
+    if op in ("=", "!="):
+        mask = np.zeros(len(df), dtype=bool)
+        numeric = pd.api.types.is_numeric_dtype(df[col])
+        for v in values:
+            target = condition_target(df, col, v, cond)
+            if numeric:
+                mask |= np.isclose(df[col], target)
+            else:
+                mask |= (df[col].map(format_value) == target).to_numpy()
+        return mask if op == "=" else ~mask
+    if not pd.api.types.is_numeric_dtype(df[col]):
+        raise ValueError(f"'{col}' is not numeric for {op}: {cond}")
+    if len(values) != 1:
+        raise ValueError(f"{op} requires a single value: {cond}")
+    column = df[col].to_numpy()
+    target = condition_target(df, col, values[0], cond)
+    equal = np.isclose(column, target)
+    less = (column < target) & ~equal
+    return {"<": less, "<=": less | equal, ">": ~less & ~equal, ">=": ~less}[op]
 
 
 def apply_conditions(
@@ -942,22 +984,22 @@ def apply_conditions(
 ) -> pd.DataFrame:
     """Select rows that satisfy conditions such as `thread=8` or `impl=b-tree,masstree`.
 
-    A value of a condition may be `$COL`, which matches rows having the same value in another
-    column `COL` (e.g., `thread=$cpus`), or `max()`/`min()`, which matches the maximum/minimum
-    value of the column. Conditions with `max()`/`min()` are applied after the others, so that
-    the extremes are those among rows satisfying the other conditions.
+    A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
+    or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
+    `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`), or
+    `max()`/`min()`, which is the maximum/minimum value of the column. Conditions with
+    `max()`/`min()` are applied after the others, so that the extremes are those among rows
+    satisfying the other conditions.
     """
     parsed = []
     for cond in conditions:
-        col, sep, values = cond.partition("=")
-        if not sep or col not in df.columns:
+        condition = parse_condition(cond)
+        if condition is None or condition[0] not in df.columns:
             raise ValueError(f"invalid condition: {cond} (columns: {list(df.columns)})")
-        parsed.append((cond, col, values.split(",")))
-    parsed.sort(key=lambda c: any(v in EXTREMES for v in c[2]))  # stable
-    for cond, col, candidates in parsed:
-        mask = np.zeros(len(df), dtype=bool)
-        for v in candidates:
-            mask |= match_value(df, col, v, cond)
+        parsed.append((cond, *condition))
+    parsed.sort(key=lambda c: any(v in EXTREMES for v in c[3]))  # stable
+    for cond, col, op, values in parsed:
+        mask = match_condition(df, col, op, values, cond)
         if not mask.any():
             available = ", ".join(format_value(v) for v in df[col].unique())
             raise ValueError(f"no rows match {cond} (available: {available})")
@@ -1536,8 +1578,10 @@ def build_parser(
         action="extend",
         default=[],
         metavar="COL=VAL[,VAL...]",
-        help="conditions, whose values may be $COL (the value of another column) or max()/min() "
-        "(the maximum/minimum value among rows satisfying the other conditions)",
+        help="conditions: COL=VAL[,VAL...] (any of the values), COL!=VAL[,VAL...] (none of them), "
+        "or comparisons of numeric columns (COL<VAL, COL<=VAL, COL>VAL, and COL>=VAL), whose "
+        "values may be $COL (the value of another column) or max()/min() (the maximum/minimum "
+        "value among rows satisfying the other conditions)",
     )
     parser.add_argument(
         "--columns",
@@ -1808,7 +1852,7 @@ def as_conditions(
         ]
     conditions = [str(c) for c in as_list(value)]
     for cond in conditions:
-        if "=" not in cond:
+        if parse_condition(cond) is None:
             raise ValueError(
                 f"{name}: invalid condition '{cond}' (quote conditions with commas in a flow "
                 "sequence such as ['op=Read,Update'], or use a mapping such as "
