@@ -7,6 +7,7 @@
 - [Config Files](#config-files)
 - [Values of CLI Options](#values-of-cli-options)
 - [Parameters of Input Files](#parameters-of-input-files)
+- [Varying Parameters One at a Time](#varying-parameters-one-at-a-time)
 - [Output CSV Files](#output-csv-files)
 - [Profiles for Benchmarks](#profiles-for-benchmarks)
 - [Development](#development)
@@ -40,11 +41,14 @@ cpp-benchmark-measure ./build/bench config.yaml -o results.csv --append
 
 # show combinations and generated input files without running benchmarks
 cpp-benchmark-measure ./build/bench config.yaml --dry-run
+
+# vary only some of parameters with defaults (see below)
+cpp-benchmark-measure ./build/bench config.yaml -o results.csv --vary skew,num_thread
 ```
 
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
-- `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement.
+- `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement. It also shows the number of runs for each parameter varied one at a time.
 - Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
 
 ## Config Files
@@ -138,6 +142,36 @@ params:
 
 - Paths are dot-separated keys of mappings and indices of lists. The last key of a path may be new, but the others must exist in the template.
 - A list of `complement` sets one minus each value to each field (e.g., ratios of phases), and a mapping divides it in proportion to the weights. Values of `complement` are also computed in decimal.
+
+## Varying Parameters One at a Time
+
+Parameters and CLI options with `default` are varied one at a time, while the others are fixed to their defaults, instead of all the combinations of their values. This measures performance over each of them in one config file and outputs the results to the same CSV file.
+
+```yaml
+num_thread: { values: { divide_cpus: 8 }, default: { max_cpus: true } }
+
+params:
+  write_ratio:
+    path: workload.ratios.update
+    complement: workload.ratios.read
+    values: { start: 0.0, stop: 1.0, step: 0.1 }
+    default: [0.05, 0.5]  # a value or a list (a range is also allowed)
+  skew:
+    path: workload.skew
+    values: { start: 0.0, stop: 2.0, step: 0.25 }
+    default: 1.0
+  operations:  # without `default`, all the values are combined with each of the others
+    values:
+      read_update: { workload.ratios.read: 0.95 }
+      scan_update: { workload.ratios.scan: 0.95 }
+```
+
+The above config file varies `num_thread` with `write_ratio` of 0.05 and 0.5 and `skew` of 1.0, then `write_ratio` with the number of available CPUs and `skew` of 1.0, and finally `skew` with the others' defaults, for each value of `operations`.
+
+- They are varied in the order of the config file (`params` at its position), and combinations measured before are skipped (e.g., those with all the defaults), so that each combination is measured once.
+- A CLI option with `default` is a mapping of `values` and `default`, whose values are given in the same forms as CLI options.
+- Defaults of a parameter with `path` are given in the same forms as `values`, and those of the other parameters are some of their values (e.g., `default: read_update` or names of templates).
+- `--vary` selects parameters and CLI options to be varied (e.g., `--vary skew` to measure performance over skew parameters again).
 
 ## Output CSV Files
 
