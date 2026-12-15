@@ -141,9 +141,11 @@ params:
 
 ## Output CSV Files
 
-Each row consists of `datetime`, the parameters and CLI options in lexicographical order of their names, and the four columns output by cpp-benchmark with `--csv` (e.g., `datetime,num_thread,skew,write_ratio,metric,op,stat,value`). The order does not depend on config files, so that results of equivalent config files can be added to the same CSV file with `--append`.
+Each row consists of `datetime`, the parameters, CLI options, and `cpus` in lexicographical order of their names, and the four columns output by cpp-benchmark with `--csv` (e.g., `datetime,cpus,num_thread,skew,write_ratio,metric,op,stat,value`). The order does not depend on config files, so that results of equivalent config files can be added to the same CSV file with `--append`.
 
 `datetime` is the local date and time when each run starts (e.g., `2026-01-23T12:34:56`), which is also output in the progress to match results with other logs. cpp-benchmark-plot ignores this column.
+
+`cpus` is the number of logical CPUs available in measurement, which `max_cpus` and `divide_cpus` also use (`--dry-run` shows it). Conditions of cpp-benchmark-plot can compare it with the number of threads (e.g., `--where 'num_thread=$cpus'`), which selects results with as many threads as CPUs even if other results oversubscribe CPUs or come from other machines.
 
 CLI options that do not affect performance (`target_latency`, `timeline_interval`, and `timeout`) and those omitted by `null` are not output as columns.
 

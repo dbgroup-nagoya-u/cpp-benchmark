@@ -19,8 +19,8 @@
 A config file gives CLI options of a benchmark binary, an input YAML file as a template, and
 parameters overriding the template (see README.md for its format). This script runs the binary
 with `--csv` for every combination of their values, and outputs the results with a header: the
-date and time of each run, the parameters and the CLI options in lexicographical order, and
-`metric,op,stat,value` output by the binary.
+date and time of each run, the parameters, the CLI options, and the number of available CPUs in
+lexicographical order, and `metric,op,stat,value` output by the binary.
 
 Examples:
   # measure with a config file and output results to a CSV file
@@ -75,6 +75,9 @@ NON_COLUMN_OPTIONS = {"target_latency", "timeline_interval", "timeout"}
 
 # a column of the local date and time when each run starts (e.g., 2026-01-23T12:34:56)
 DATETIME_COLUMN = "datetime"
+
+# a column of the number of logical CPUs available in measurement (see `available_cpus`)
+CPUS_COLUMN = "cpus"
 
 # columns output by a benchmark binary with `--csv`
 CORE_COLUMNS = ["metric", "op", "stat", "value"]
@@ -423,10 +426,12 @@ class Config:
     def columns(self) -> list[str]:
         """Return columns added by this script in lexicographical order.
 
-        The order does not depend on config files, so that results of equivalent config files
-        can be added to the same CSV file.
+        The columns include the number of available CPUs, which can be compared with the number
+        of threads in plotting results. The order does not depend on config files, so that
+        results of equivalent config files can be added to the same CSV file.
         """
         names = [p.name for p in self.params] + [o.name for o in self.options if o.column]
+        names.append(CPUS_COLUMN)
         if self.profile.competitors:
             names.append(self.profile.competitors.column)
         return sorted(names)
@@ -480,7 +485,7 @@ def load_config(path: Path, profile: Profile) -> Config:
         options.append(Option(name, parse_option(name, value), name not in non_columns))
 
     columns = [p.name for p in params] + [o.name for o in options if o.column]
-    clashes = set(columns) & {DATETIME_COLUMN, *CORE_COLUMNS}
+    clashes = set(columns) & {DATETIME_COLUMN, CPUS_COLUMN, *CORE_COLUMNS}
     if profile.competitors:
         clashes |= set(columns) & {profile.competitors.column}
     if clashes:
@@ -631,6 +636,7 @@ def measure(
     total = len(runs) * config.runs_per_input()
     names = [p.name for p in config.params]
     columns = config.columns()
+    cpus = str(available_cpus())
     count = 0
     failed = 0
     with tempfile.TemporaryDirectory(prefix=config.profile.temp_prefix) as tmp_dir:
@@ -653,6 +659,7 @@ def measure(
                     *inputs,
                 ]
                 cells = dict(zip(names, run.labels, strict=True))
+                cells[CPUS_COLUMN] = cpus
                 cells.update({o.name: format_value(v) for o, v in options if o.column})
                 selected = []
                 if spec and impl:
@@ -681,6 +688,7 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
     """Output combinations and generated input files without running benchmarks."""
     n_options = len(config.option_combinations())
     print(f"# columns: {header}")
+    print(f"# {CPUS_COLUMN}: {available_cpus()} (available logical CPUs)")
     counts = [f"{len(runs)} input files"]
     if config.profile.competitors:
         counts.append(f"{len(config.competitors)} competitors")
