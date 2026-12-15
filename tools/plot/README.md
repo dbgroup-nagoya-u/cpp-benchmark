@@ -289,7 +289,7 @@ cpp-benchmark-plot --config figures.yaml --only p99 legend
 
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
 - Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
-- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys ending with `!`, `<`, and `>` give `!=`, `<=`, and `>=` (e.g., `{op!: Total, thread<: $cpus}`); use a list for `<` and `>`.
+- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
 - Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.

@@ -132,6 +132,9 @@ EXTREMES = {"max()": "max", "min()": "min"}
 # a condition: a column, an operator, and comma-separated values (e.g., `thread<=$cpus`)
 CONDITION_PATTERN = re.compile(r"(?P<col>[^!<>=]+)(?P<op>!=|<=|>=|=|<|>)(?P<values>.*)")
 
+# operators that keys of conditions in a mapping can end with (e.g., `{thread<=: 8}`)
+KEY_OPERATORS = ("!=", "<", "<=", ">", ">=")
+
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
 
@@ -1846,11 +1849,14 @@ def as_conditions(
 ) -> list[str]:
     """Return conditions given as a list (e.g., `[thread=8]`) or a mapping (`{thread: 8}`)."""
     if isinstance(value, dict):
-        return [
-            f"{col}={','.join(format_value(v) for v in as_list(values))}"
+        # a key ending with an operator (e.g., `thread<=`) uses it instead of `=`
+        conditions = [
+            f"{col}{'' if col.endswith(KEY_OPERATORS) else '='}"
+            f"{','.join(format_value(v) for v in as_list(values))}"
             for col, values in value.items()
         ]
-    conditions = [str(c) for c in as_list(value)]
+    else:
+        conditions = [str(c) for c in as_list(value)]
     for cond in conditions:
         if parse_condition(cond) is None:
             raise ValueError(
