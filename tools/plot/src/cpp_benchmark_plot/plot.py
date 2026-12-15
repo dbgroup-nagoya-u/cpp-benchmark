@@ -18,8 +18,9 @@
 
 Each row of the CSV files ends with four columns output by cpp-benchmark with `--csv`
 (`metric,op,stat,value`), to which benchmark scripts may prepend their own columns (e.g.,
-implementations and the number of threads). Give the names of the prepended columns by
-`--columns` or a `Profile`, which also defines axis labels and metrics specific to a benchmark.
+implementations and the number of threads). The names of columns are given by a header of the
+CSV files (a first row ending with `metric,op,stat,value`), `--columns`, or a `Profile`, which
+also defines axis labels and metrics specific to a benchmark.
 
 Examples (with columns `impl,thread,skew` prepended):
   # throughput over the number of threads for each implementation
@@ -118,6 +119,9 @@ METRIC_COLUMNS = ["metric", OP, "stat"]
 
 # columns output by cpp-benchmark with `--csv`, which end each row of results
 CORE_COLUMNS = [*METRIC_COLUMNS, "value"]
+
+# columns ignored on loading: the date and time of each run output by cpp-benchmark-measure
+IGNORED_COLUMNS = ["datetime"]
 
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
@@ -485,8 +489,8 @@ class Profile:
     """Settings specific to a benchmark, which wrapper scripts give to `main`.
 
     `column_prefixes` lists layouts of columns prepended to `CORE_COLUMNS` by benchmark
-    scripts, one of which is chosen by the number of columns in CSV files unless `--columns` is
-    given. Results without prepended columns are always accepted.
+    scripts, one of which is chosen by the number of columns in CSV files without headers unless
+    `--columns` is given. Results without prepended columns are always accepted.
     """
 
     description: str = DESCRIPTION  # a description and examples in the help (`%(prog)s`)
@@ -765,17 +769,30 @@ def load_results(
     columns: list[str] | None,
     prefixes: Sequence[Sequence[str]],
 ) -> pd.DataFrame:
-    """Load CSV files and assign column names."""
+    """Load CSV files and assign column names.
+
+    A file whose first row ends with the names of `CORE_COLUMNS` has a header, which gives
+    names of its columns unless `columns` is given. `IGNORED_COLUMNS` are removed.
+    """
     frames = []
     for path in paths:
         df = pd.read_csv(path, header=None, dtype=str)
+        header = None
+        if len(df) > 0 and df.iloc[0, -len(CORE_COLUMNS) :].tolist() == CORE_COLUMNS:
+            header = df.iloc[0].tolist()
+            df = df.iloc[1:].reset_index(drop=True)
         try:
-            df.columns = column_names(len(df.columns), columns, prefixes)
+            if header is not None and columns is None:
+                if any(pd.isna(name) for name in header):
+                    raise ValueError(f"the header has empty names: {header}")
+                df.columns = header
+            else:
+                df.columns = column_names(len(df.columns), columns, prefixes)
         except ValueError as e:
             raise ValueError(f"{path}: {e}") from e
         if len(set(df.columns)) != len(df.columns):
             raise ValueError(f"{path}: duplicate column names: {list(df.columns)}")
-        frames.append(df)
+        frames.append(df.drop(columns=[c for c in IGNORED_COLUMNS if c in df.columns]))
 
     if any(list(f.columns) != list(frames[0].columns) for f in frames):
         raise ValueError("input files have different columns")
@@ -1489,7 +1506,7 @@ def build_parser(
         "--columns",
         type=lambda s: s.split(","),
         help="comma-separated names of all the columns in CSV files or only those prepended to "
-        f"{','.join(CORE_COLUMNS)}",
+        f"{','.join(CORE_COLUMNS)} (overriding headers of CSV files)",
     )
     parser.add_argument(
         "--kind",

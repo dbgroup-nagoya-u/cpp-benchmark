@@ -17,6 +17,7 @@
     - [Executing Operations in Parallel without Measurement](#executing-operations-in-parallel-without-measurement)
     - [Flowchart of User-defined Functions in RunBench](#flowchart-of-user-defined-functions-in-runbench)
     - [Definitions of Measured Values](#definitions-of-measured-values)
+- [Measuring over Parameters](#measuring-over-parameters)
 - [Plotting Results](#plotting-results)
 - [Acknowledgments](#acknowledgments)
 
@@ -287,6 +288,10 @@ This benchmarker is designed to compare the relative performance of operations w
 - **Timeline**: Intervals start when workers start measurement, and each operation is counted in the interval where it starts (i.e., where the previous operation of the same worker ended). Throughput in each interval is the number of executions divided by the length of the interval (i.e., wall-clock throughput), unlike overall throughput. Thus, overall throughput is not equal to the average of throughput in intervals.
 - **Termination**: Each worker stops when its `OperationEngine::OPIter` runs out of operations (e.g., in workloads that build or destroy an index) or when a timeout expires (see `Builder::SetTimeOut`), whichever comes first. When the timeout expires, each worker stops after completing its current operation. Note that if some workers finish earlier than others, the remaining workers run with lower contention. Thus, in workloads measured until a timeout, let `OperationEngine::OPIter` generate enough operations so that no worker runs out of them before the timeout.
 - **Overheads**: Each measured duration includes the overhead of reading a clock (typically tens of nanoseconds), which is not negligible for operations shorter than hundreds of nanoseconds.
+
+## Measuring over Parameters
+
+[`tools/measure`](tools/measure) provides a Python package to run a benchmark for every combination of CLI options and parameters of input YAML files in a config file, and to output the results in CSV format with a header. See [its README](tools/measure/README.md) for details.
 
 ## Plotting Results
 

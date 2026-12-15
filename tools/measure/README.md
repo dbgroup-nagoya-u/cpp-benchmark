@@ -1,0 +1,195 @@
+# cpp-benchmark-measure
+
+`cpp-benchmark-measure` runs a benchmark with cpp-benchmark for every combination of parameters in a config file, and outputs the results in CSV format with a header, which [cpp-benchmark-plot](../plot) converts into figures.
+
+- [Installation](#installation)
+- [Basic Usage](#basic-usage)
+- [Config Files](#config-files)
+- [Values of CLI Options](#values-of-cli-options)
+- [Parameters of Input Files](#parameters-of-input-files)
+- [Output CSV Files](#output-csv-files)
+- [Profiles for Benchmarks](#profiles-for-benchmarks)
+- [Development](#development)
+
+## Installation
+
+Install this directory as a Python package (Python 3.10 or later). For example, add it to `Pipfile` of a benchmark with [pipenv](https://pipenv.pypa.io/), fixing the version by a commit hash as `GIT_TAG` in CMake.
+
+```toml
+[packages]
+cpp-benchmark-measure = {git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", ref = "<commit_hash>", subdirectory = "tools/measure"}
+```
+
+The package provides the `cpp-benchmark-measure` command and the `cpp_benchmark_measure` module, whose `main` runs the command with settings specific to a benchmark (see [Profiles for Benchmarks](#profiles-for-benchmarks)).
+
+```bash
+pipenv install
+pipenv run cpp-benchmark-measure --help
+```
+
+## Basic Usage
+
+Give a benchmark binary and a config file. Progress and errors are output to stderr.
+
+```bash
+# measure with a config file and output results to a CSV file
+cpp-benchmark-measure ./build/bench config.yaml -o results.csv
+
+# add results to an existing CSV file (its header must match)
+cpp-benchmark-measure ./build/bench config.yaml -o results.csv --append
+
+# show combinations and generated input files without running benchmarks
+cpp-benchmark-measure ./build/bench config.yaml --dry-run
+```
+
+- An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
+- Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
+- `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement.
+- Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
+
+## Config Files
+
+A config file gives CLI options of a benchmark binary and, for benchmarks reading a YAML file given as the last argument, a template of the input file and parameters overriding it. Paths are relative to the config file.
+
+```yaml
+template: input.yaml  # an input YAML file used as a template (optional)
+repeat: 5             # repeat each benchmark (default: 1)
+
+params:  # parameters overriding the template (see below)
+  skew:
+    path: workload.skew
+    values: [0.0, 1.0, 2.0]
+
+# the other keys are CLI options of the benchmark binary (a list is swept)
+num_thread: { divide_cpus: 8 }
+affinity: compact
+seed: null  # omitted (i.e., the default value)
+timeout: 1h
+```
+
+The command runs the benchmark binary with `--csv` for every combination of the values of `params` and CLI options, `repeat` times each.
+
+- CLI options are given as `--<name>=<value>` (or `--<name>` for `true`) and checked with `--helpfull` of the binary (Abseil or gflags) before measurement. `--csv` is given by the command, and flags defined by Abseil (e.g., `--flagfile`) cannot be given.
+- Give options that affect performance (e.g., `num_thread`) even if they are default ones, so that the results show them.
+- The command overrides fields of the template with parameters, and gives the generated input files to the binary as temporary files. Without `template` (and parameters switching templates), the binary runs without input files.
+
+## Values of CLI Options
+
+Each CLI option is one of the following forms.
+
+```yaml
+seed: 1                                            # a fixed value
+affinity: [compact, scatter]                       # a list of values to be swept
+page_size: { start: 512, stop: 65536, factor: 2 }  # values at regular intervals (see below)
+num_init_thread: { max_cpus: true }                # the number of available logical CPUs
+num_thread: { divide_cpus: 8 }                     # available CPUs divided into eight parts
+```
+
+- Write a comma-separated list as a string (e.g., `target_latency: "0.5,0.99"`), because a list is swept.
+- `{start: <a>, stop: <b>, step: <c>}` generates values from `a` to `b` (inclusive) at regular intervals. Use `divide: <n>` (the number of equal parts) or `factor: <r>` (a ratio, e.g., 2 for powers of two) instead of `step` as needed.
+- `{divide_cpus: <n>}` divides the number of available logical CPUs into `n` equal parts, rounding them down, replacing zero with one, and removing duplicates (e.g., `[1, 2, 4, ..., 14, 16]` for `n = 8` with 16 CPUs).
+- Available CPUs are those of the command, so they reflect `numactl` and `taskset`.
+
+Generated values are integers if `start`, `stop`, and `step` (or `factor`) are integers (or `divide` gives integral steps), and floating-point numbers otherwise. They are computed in decimal, so they are output as written (e.g., `0.3` instead of `0.30000000000000004`).
+
+## Parameters of Input Files
+
+Each parameter in `params` is one of the following forms. Its values are given as a list or as values at regular intervals as CLI options.
+
+```yaml
+params:
+  # set a value to a field of the template (indices select elements of lists, e.g., `phases.1.duration`)
+  index_size:
+    path: dataset.num
+    values: [1e7, 1e8]
+
+  # values at regular intervals
+  skew:
+    path: workload.skew
+    values: { start: 0.0, stop: 2.0, step: 0.25 }
+
+  # set the same values to multiple fields with lists
+  scan_size:
+    path: [workload.scan_size.min, workload.scan_size.max]
+    values: { start: 1, stop: 1024, factor: 2 }
+
+  # also set one minus each value to another field (e.g., read ratios for write ratios)
+  write_ratio:
+    path: workload.ratios.update
+    complement: workload.ratios.read
+    values: { start: 0.0, stop: 1.0, step: 0.1 }
+
+  # divide one minus each value in proportion to weights (e.g., read and scan ratios of 3:1)
+  insert_ratio:
+    path: workload.ratios.insert
+    complement: { workload.ratios.read: 3, workload.ratios.scan: 1 }
+    values: [0.0, 0.2]
+
+  # set fields for each value (e.g., operation ratios for each label)
+  operations:
+    values:
+      read_update: { workload.ratios: { read: 0.95, update: 0.05 } }
+      scan_insert: { workload.ratios: { scan: 0.95, insert: 0.05 } }
+
+  # switch templates instead of `template` (only one parameter)
+  input:
+    template: { a: input_a.yaml, b: input_b.yaml }
+```
+
+- Paths are dot-separated keys of mappings and indices of lists. The last key of a path may be new, but the others must exist in the template.
+- A list of `complement` sets one minus each value to each field (e.g., ratios of phases), and a mapping divides it in proportion to the weights. Values of `complement` are also computed in decimal.
+
+## Output CSV Files
+
+Each row consists of `datetime`, the parameters and CLI options in lexicographical order of their names, and the four columns output by cpp-benchmark with `--csv` (e.g., `datetime,num_thread,skew,write_ratio,metric,op,stat,value`). The order does not depend on config files, so that results of equivalent config files can be added to the same CSV file with `--append`.
+
+`datetime` is the local date and time when each run starts (e.g., `2026-01-23T12:34:56`), which is also output in the progress to match results with other logs. cpp-benchmark-plot ignores this column.
+
+CLI options that do not affect performance (`target_latency`, `timeline_interval`, and `timeout`) and those omitted by `null` are not output as columns.
+
+## Profiles for Benchmarks
+
+A wrapper script of each benchmark gives a profile to `main` to define how to select competitors, options not affecting performance, and how to load templates.
+
+```python
+import sys
+from pathlib import Path
+
+from cpp_benchmark_measure import Competitors, ConfigError, Profile, main
+
+
+def load_template(path: Path):
+    """Load a template, raising ConfigError for invalid files."""
+    ...
+
+
+PROFILE = Profile(
+    description=__doc__,  # the help of the wrapper script (`%(prog)s` gives its name)
+    competitors=Competitors(  # competitors selected by boolean flags (e.g., `--b_tree`)
+        key="competitors",  # a key in config files (e.g., `competitors: [b_tree, art]`)
+        column="impl",  # a CSV column of competitors
+        list_flag="list_competitors",  # a flag listing available competitors (optional)
+    ),
+    non_column_options=["mem_usage"],  # options not output as columns
+    load_template=load_template,  # a loader of templates (default: `yaml.safe_load`)
+    temp_prefix="bench-",  # a prefix of temporary directories of input files
+)
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], PROFILE))
+```
+
+- Each competitor is run separately with `--<name>`, and a config file must list at least one of them. Without `list_flag`, their names are checked as flags of the binary.
+- `load_template` can expand custom tags of the benchmark (e.g., including other YAML files).
+
+## Development
+
+Install this directory in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+
+```bash
+# in the directory of Pipfile of a benchmark
+pipenv run pip install -e <path_to_cpp-benchmark>/tools/measure
+
+# in this directory
+ruff format && ruff check
+```

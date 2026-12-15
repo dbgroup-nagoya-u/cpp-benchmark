@@ -34,7 +34,7 @@ pipenv run cpp-benchmark-plot --help
 
 ## Input CSV Files
 
-Each row of input CSV files (without headers) ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads).
+Each row of input CSV files ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads). [cpp-benchmark-measure](../measure) outputs such CSV files with headers. A `datetime` column (the date and time of each run output by cpp-benchmark-measure) is ignored.
 
 | `metric`                      | `op`                                   | `stat`                        | `value` |
 | ----------------------------- | -------------------------------------- | ----------------------------- | ------- |
@@ -51,7 +51,11 @@ Rows of timelines are output with `Builder::SetTimelineInterval`, and those of p
 
 Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
 
-Give names of the prepended columns by `--columns` (e.g., `--columns impl,thread,skew`) or a profile. `--columns` also accepts names of all the columns. Results without prepended columns are accepted as they are.
+Names of the columns are given by one of the following (in order of precedence). Results without prepended columns are accepted as they are.
+
+- `--columns` gives names of the prepended columns (e.g., `--columns impl,thread,skew`) or all the columns.
+- A header of a CSV file gives names of all the columns, if its first row ends with `metric,op,stat,value` (e.g., `impl,thread,skew,metric,op,stat,value`). Files with and without headers can be given together if their columns match.
+- A profile gives layouts of the prepended columns, one of which is chosen by the number of columns.
 
 ## Profiles for Benchmarks
 
@@ -86,7 +90,7 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:], PROFILE))
 ```
 
-- `column_prefixes` lists layouts of the prepended columns, which must differ in the number of columns.
+- `column_prefixes` lists layouts of the prepended columns for CSV files without headers, which must differ in the number of columns.
 - An axis label of a metric is `labels[OP]` if given, the name of the metric if `OP` is `Total` or used as a key column (`None`), and `<OP> <name in lowercase>` otherwise (e.g., `Allocated memory`).
 
 ## Basic Usage
