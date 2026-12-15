@@ -34,7 +34,7 @@ pipenv run cpp-benchmark-plot --help
 
 ## Input CSV Files
 
-Each row of input CSV files ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads).
+Each row of input CSV files ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads). [cpp-benchmark-measure](../measure) outputs such CSV files with headers. A `datetime` column (the date and time of each run output by cpp-benchmark-measure) is ignored.
 
 | `metric`                      | `op`                                   | `stat`                        | `value` |
 | ----------------------------- | -------------------------------------- | ----------------------------- | ------- |

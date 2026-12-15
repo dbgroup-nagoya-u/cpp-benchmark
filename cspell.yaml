@@ -103,6 +103,25 @@ overrides:
       - yscale
       - ytick
     # cspell:enable
+  # Abseil flags and packaging terms in the Python tool for measurement
+  - filename: "tools/measure/**"
+    # cspell:disable
+    words:
+      - cpus
+      - flagfile
+      - fromenv
+      - helpfull
+      - pathlib
+      - pipenv
+      - Pipfile
+      - pyproject
+      - pyyaml
+      - setuptools
+      - strerror
+      - timespec
+      - tryfromenv
+      - undefok
+    # cspell:enable
 words:
   - absl
   - ctest

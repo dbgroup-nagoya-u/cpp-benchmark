@@ -120,6 +120,9 @@ METRIC_COLUMNS = ["metric", OP, "stat"]
 # columns output by cpp-benchmark with `--csv`, which end each row of results
 CORE_COLUMNS = [*METRIC_COLUMNS, "value"]
 
+# columns ignored on loading: the date and time of each run output by cpp-benchmark-measure
+IGNORED_COLUMNS = ["datetime"]
+
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
 
@@ -769,7 +772,7 @@ def load_results(
     """Load CSV files and assign column names.
 
     A file whose first row ends with the names of `CORE_COLUMNS` has a header, which gives
-    names of its columns unless `columns` is given.
+    names of its columns unless `columns` is given. `IGNORED_COLUMNS` are removed.
     """
     frames = []
     for path in paths:
@@ -789,7 +792,7 @@ def load_results(
             raise ValueError(f"{path}: {e}") from e
         if len(set(df.columns)) != len(df.columns):
             raise ValueError(f"{path}: duplicate column names: {list(df.columns)}")
-        frames.append(df)
+        frames.append(df.drop(columns=[c for c in IGNORED_COLUMNS if c in df.columns]))
 
     if any(list(f.columns) != list(frames[0].columns) for f in frames):
         raise ValueError("input files have different columns")
