@@ -118,6 +118,11 @@ Figures are output as SVG files by default; use `--format pdf` for PDF files. Th
 
 If some columns other than `-x` and `--series` still have multiple values, the command reports them; fix them by `--where` (e.g., `--where impl=b-tree,yakushima thread=8`).
 
+Values of conditions can also be the following, which do not depend on machines or results:
+
+- `$COL` selects rows having the same value in another column `COL` (e.g., `--where 'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure)). Quote it in shells.
+- `max()` and `min()` select the maximum and minimum values of a numeric column among rows satisfying the other conditions (e.g., `--where 'thread=max()'`), which are applied after the other conditions.
+
 ### Throughput
 
 ```bash
@@ -278,7 +283,7 @@ cpp-benchmark-plot --config figures.yaml --only p99 legend
 
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
 - Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
-- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update"]`) or a mapping from columns to values (e.g., `{thread: 8, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them.
+- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them.
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
 - Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.

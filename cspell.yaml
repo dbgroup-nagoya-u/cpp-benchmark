@@ -32,6 +32,7 @@ overrides:
       - capprops
       - coeff
       - columnspacing
+      - cpus
       - edgecolor
       - elinewidth
       - ERRORBAR
