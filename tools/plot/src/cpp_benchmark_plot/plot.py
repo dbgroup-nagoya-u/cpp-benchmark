@@ -99,6 +99,9 @@ from matplotlib.ticker import (  # noqa: E402
 # a description and examples of this script in the help
 DESCRIPTION = __doc__ or ""
 
+# a placeholder for `--logx` and `--logy` without bases (i.e., default bases)
+DEFAULT_BASE = 0.0
+
 # a pseudo column for latency distribution (percentiles on the x-axis)
 PERCENTILE = "percentile"
 
@@ -655,6 +658,33 @@ def parse_metric_spec(
 
     names = [*metrics, LATENCY.lower()]
     raise ValueError(f"unknown metric in {option}: {name} (use {or_list(names)})")
+
+
+def parse_log_base(
+    text: str,
+) -> float:
+    """Parse a base of a log-scale axis such as `2` or `10`."""
+    try:
+        base = float(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"invalid base: {text}") from e
+    if not base > 1:
+        raise argparse.ArgumentTypeError(f"a base must be greater than one: {text}")
+    return base
+
+
+def log_base(
+    value: float | bool | None,
+    default: float,
+) -> float | None:
+    """Return a base of a log-scale axis, or None for a linear axis.
+
+    `value` is that of `--logx` or `--logy`: None or False without the option, `DEFAULT_BASE`
+    for the option without a base, and a base otherwise.
+    """
+    if value is None or value is False:
+        return None
+    return default if value == DEFAULT_BASE else float(value)
 
 
 def parse_box_quantiles(
@@ -1242,26 +1272,28 @@ def error_bars(
 def set_limits(
     ax: Any,
     args: argparse.Namespace,
-    logx: bool,
-    logy: bool,
+    logx: float | None,
+    logy: float | None,
     zero_x: bool,
 ) -> None:
     """Set scales and limits of axes (the minimum is zero for linear axes by default).
+
+    `logx` and `logy` are bases of log-scale axes, or None for linear axes.
 
     Log-scale axes have labels only at powers of their bases (e.g., 10^0 and 10^1) and
     unlabeled minor ticks (with light grid lines) between them to show log scales; see also
     `fill_log_ticks` for narrow ranges.
     """
-    if logx:
-        ax.set_xscale("log", base=2 if args.along is None else 10)
+    if logx is not None:
+        ax.set_xscale("log", base=logx)
         ax.xaxis.set_minor_formatter(NullFormatter())
     elif zero_x and args.xmin is None:
         ax.set_xlim(left=0)
     if args.xmin is not None or args.xmax is not None:
         ax.set_xlim(args.xmin, args.xmax)
 
-    if logy:
-        ax.set_yscale("log")
+    if logy is not None:
+        ax.set_yscale("log", base=logy)
         ax.yaxis.set_minor_formatter(NullFormatter())
     elif args.ymin is None:
         ax.set_ylim(bottom=0)
@@ -1274,8 +1306,12 @@ def fill_log_ticks(
 ) -> None:
     """Add ticks at 2 and 5 times powers of 10 if a log10-scale axis has less than two ticks.
 
+    Axes with other bases are left as they are.
+
     Labels are written in scientific notation (e.g., 2×10^0) as matplotlib does for powers.
     """
+    if axis.get_scale() != "log" or axis.get_transform().base != 10:
+        return
     low, high = sorted(axis.get_view_interval())
     if low <= 0:
         return
@@ -1361,7 +1397,14 @@ def plot(
         and not args.categorical_x
         and pd.api.types.is_numeric_dtype(data[args.x])
     )
+    if args.logx is not None and not numeric_x:
+        raise ValueError(f"--logx requires numeric values of -x {args.x}")
     if is_dist and not args.categorical_x:
+        if max(x_values) >= 1:
+            raise ValueError(
+                "the nines scale of percentiles cannot place 1.0 (i.e., the maximum); "
+                f"exclude it by --where {PERCENTILE}<1 or use --categorical-x"
+            )
         position = {v: -math.log10(1 - v) for v in x_values}  # "nines" scale
     elif numeric_x:
         position = {v: v for v in x_values}
@@ -1429,8 +1472,11 @@ def plot(
             ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
 
     # axes
-    logx = bool(args.logx) and numeric_x and not is_dist
-    logy = args.logy if args.logy is not None else (is_dist or is_box)
+    logx = log_base(args.logx, 2)
+    if args.logy is None:
+        logy = 10.0 if is_dist or is_box else None
+    else:
+        logy = log_base(args.logy, 10)
     set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
     if is_dist and not args.categorical_x:
         # P50, P90, P99, ... within the range of the given percentiles
@@ -1441,17 +1487,16 @@ def plot(
     elif is_dist:
         ax.set_xticks([position[v] for v in x_values])
         ax.set_xticklabels([format_percent(v) for v in x_values])
-    elif not numeric_x or logx or len(x_values) <= args.max_xticks:
+    elif not numeric_x or logx is not None or len(x_values) <= args.max_xticks:
         ax.set_xticks([position[v] for v in x_values])
         ax.set_xticklabels(
             [display_name(v, series_labels) if x_styles else format_value(v) for v in x_values]
         )
-        if logx:
+        if logx is not None:
             ax.xaxis.set_minor_locator(NullLocator())  # x values have their own ticks
     if args.kind in ("bar", "box") and args.xmin is None and args.xmax is None:
         ax.set_xlim(-0.5, len(x_values) - 0.5)
-    if logy:
-        fill_log_ticks(ax.yaxis)
+    fill_log_ticks(ax.yaxis)
     ax.grid(axis="y", which="major")
     ax.grid(axis="y", which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -1518,10 +1563,9 @@ def plot_parametric(
     # axes (with margins to keep annotations inside them)
     if args.annotate:
         ax.margins(ANNOTATION_MARGIN)
-    set_limits(ax, args, bool(args.logx), bool(args.logy), zero_x=True)
-    for axis, log in ((ax.xaxis, args.logx), (ax.yaxis, args.logy)):
-        if log:
-            fill_log_ticks(axis)
+    set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
+    fill_log_ticks(ax.xaxis)
+    fill_log_ticks(ax.yaxis)
     ax.grid(which="major")
     ax.grid(which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -1657,14 +1701,27 @@ def build_parser(
     )
     parser.add_argument(
         "--logx",
-        action="store_true",
-        help="use a log-scale x-axis (base 2 for columns, and base 10 for metrics with --along)",
+        type=parse_log_base,
+        nargs="?",
+        const=DEFAULT_BASE,
+        metavar="BASE",
+        help="use a log-scale x-axis with a base (default: 2 for columns, and 10 for metrics "
+        "with --along)",
     )
     parser.add_argument(
         "--logy",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="use a log-scale y-axis (default: only for latency distribution)",
+        type=parse_log_base,
+        nargs="?",
+        const=DEFAULT_BASE,
+        metavar="BASE",
+        help="use a log-scale y-axis with a base (default: 10; used by default for latency "
+        "distribution and box plots)",
+    )
+    parser.add_argument(
+        "--no-logy",
+        dest="logy",
+        action="store_false",
+        help="use a linear y-axis even for latency distribution and box plots",
     )
     parser.add_argument(
         "--trim-tail",
@@ -1741,8 +1798,15 @@ def parse_args(
         parser.error("--legend-only requires --series for line plots")
     if args.trim_tail and args.x != TIME:
         parser.error(f"--trim-tail requires -x {TIME}")
+    if args.logx is not None and args.along is None:
+        if args.kind != "line":
+            parser.error("--logx supports only line plots")
+        if args.x == PERCENTILE:
+            parser.error(f"--logx cannot be used with -x {PERCENTILE} (a nines scale)")
+    if args.kind == "box" and args.error_bar != "none":
+        parser.error("box plots do not support --error-bar")
     if args.categorical_x:
-        if args.logx:
+        if args.logx is not None:
             parser.error("--categorical-x conflicts with --logx")
         if args.along is not None:
             parser.error("--categorical-x cannot be used with --along")
@@ -1917,7 +1981,7 @@ def options_to_argv(
         if isinstance(value, bool):
             if value:
                 argv.append(name)
-            elif isinstance(action, argparse.BooleanOptionalAction):
+            elif f"--no-{key.replace('_', '-')}" in parser._option_string_actions:
                 argv.append(f"--no-{key.replace('_', '-')}")
         elif isinstance(value, list):
             if action.nargs == "+":

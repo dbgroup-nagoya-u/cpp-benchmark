@@ -160,7 +160,7 @@ cpp-benchmark-plot results.csv -o throughput_skew \
   --where thread=8
 ```
 
-Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`).
+Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis (give a base to change it, e.g., `--logx 10`). `--logx` supports only line plots with numeric x values. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`).
 
 ### Latency
 
@@ -176,11 +176,11 @@ cpp-benchmark-plot results.csv -o latency_dist \
   --where thread=8 skew=1.0
 ```
 
-Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
+Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles, so that the scale cannot place P100 (i.e., `1.0`, the maximum); exclude it by `--where percentile<1`. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
 
 #### Box Plots
 
-Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`).
+Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`). They do not support `--error-bar`.
 
 ```bash
 # box plots of update latency
@@ -237,7 +237,7 @@ cpp-benchmark-plot results.csv -o throughput_phase \
 
 ### Metrics on Both Axes
 
-To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values beside the points. With `--along`, `--logx` uses a log10-scale x-axis. Missing throughput (i.e., operations not executed) is regarded as zero.
+To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values beside the points. With `--along`, `--logx` uses a log10-scale x-axis (give a base to change it, e.g., `--logx 2`). Missing throughput (i.e., operations not executed) is regarded as zero.
 
 ```bash
 # read/update throughput of each implementation over the number of threads
@@ -306,7 +306,7 @@ cpp-benchmark-plot --config figures.yaml --only p99 legend
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
 - Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
 - `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
-- `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`).
+- `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`). A number gives a value of the option, such as a base of a log-scale axis (e.g., `logx: 2` for `--logx 2`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
 - Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.
 - All figures are output again for each run. Failed figures are reported at the end without stopping the others.
@@ -336,6 +336,7 @@ axis:
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
 - SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
 - Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--y-unit`.
+- `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
 - Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
 - Fonts with CFF outlines are converted into TrueType ones and cached in the matplotlib cache directory (e.g., `~/.cache/matplotlib`), because matplotlib embeds them into PDF files incorrectly. Remove the cache directory if installed fonts are not found.
