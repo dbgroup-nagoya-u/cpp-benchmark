@@ -149,6 +149,8 @@ cpp-benchmark-plot results.csv -o throughput_skew \
   --where thread=8
 ```
 
+Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`).
+
 ### Latency
 
 ```bash

@@ -1356,7 +1356,11 @@ def plot(
     if args.kind in ("bar", "box") and args.series is None:
         # use the same colors as series (e.g., `-x impl`)
         x_values, x_styles = order_series(list(data[args.x].unique()), series_labels)
-    numeric_x = args.kind == "line" and pd.api.types.is_numeric_dtype(data[args.x])
+    numeric_x = (
+        args.kind == "line"
+        and not args.categorical_x
+        and pd.api.types.is_numeric_dtype(data[args.x])
+    )
     if is_dist:
         position = {v: -math.log10(1 - v) for v in x_values}  # "nines" scale
     elif numeric_x:
@@ -1641,6 +1645,12 @@ def build_parser(
         f"(default: {font_sizes})",
     )
     parser.add_argument(
+        "--categorical-x",
+        action="store_true",
+        help="place x values at regular intervals in ascending order even if they are numbers "
+        "(e.g., 0, 1, 2, 4, ... like line charts of spreadsheets)",
+    )
+    parser.add_argument(
         "--logx",
         action="store_true",
         help="use a log-scale x-axis (base 2 for columns, and base 10 for metrics with --along)",
@@ -1726,6 +1736,11 @@ def parse_args(
         parser.error("--legend-only requires --series for line plots")
     if args.trim_tail and args.x != TIME:
         parser.error(f"--trim-tail requires -x {TIME}")
+    if args.categorical_x:
+        if args.logx:
+            parser.error("--categorical-x conflicts with --logx")
+        if args.along is not None or args.x == PERCENTILE:
+            parser.error(f"--categorical-x cannot be used with --along or -x {PERCENTILE}")
     if args.along is None:
         if args.series is not None and args.series == args.x:
             parser.error("-x and --series must be different columns")
