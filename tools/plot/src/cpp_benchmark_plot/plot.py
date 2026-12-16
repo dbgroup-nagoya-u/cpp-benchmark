@@ -1361,7 +1361,7 @@ def plot(
         and not args.categorical_x
         and pd.api.types.is_numeric_dtype(data[args.x])
     )
-    if is_dist:
+    if is_dist and not args.categorical_x:
         position = {v: -math.log10(1 - v) for v in x_values}  # "nines" scale
     elif numeric_x:
         position = {v: v for v in x_values}
@@ -1432,10 +1432,15 @@ def plot(
     logx = bool(args.logx) and numeric_x and not is_dist
     logy = args.logy if args.logy is not None else (is_dist or is_box)
     set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
-    if is_dist:
-        ticks = [0.5] + [1 - 10**-k for k in range(1, 7) if 1 - 10**-k <= max(x_values) + 1e-9]
+    if is_dist and not args.categorical_x:
+        # P50, P90, P99, ... within the range of the given percentiles
+        lo, hi = min(x_values) - 1e-9, max(x_values) + 1e-9
+        ticks = [q for q in [0.5] + [1 - 10**-k for k in range(1, 7)] if lo <= q <= hi]
         ax.set_xticks([-math.log10(1 - q) for q in ticks])
         ax.set_xticklabels([format_percent(q) for q in ticks])
+    elif is_dist:
+        ax.set_xticks([position[v] for v in x_values])
+        ax.set_xticklabels([format_percent(v) for v in x_values])
     elif not numeric_x or logx or len(x_values) <= args.max_xticks:
         ax.set_xticks([position[v] for v in x_values])
         ax.set_xticklabels(
@@ -1648,7 +1653,7 @@ def build_parser(
         "--categorical-x",
         action="store_true",
         help="place x values at regular intervals in ascending order even if they are numbers "
-        "(e.g., 0, 1, 2, 4, ... like line charts of spreadsheets)",
+        "(e.g., 0, 1, 2, 4, ... like line charts of spreadsheets) or percentiles",
     )
     parser.add_argument(
         "--logx",
@@ -1739,8 +1744,8 @@ def parse_args(
     if args.categorical_x:
         if args.logx:
             parser.error("--categorical-x conflicts with --logx")
-        if args.along is not None or args.x == PERCENTILE:
-            parser.error(f"--categorical-x cannot be used with --along or -x {PERCENTILE}")
+        if args.along is not None:
+            parser.error("--categorical-x cannot be used with --along")
     if args.along is None:
         if args.series is not None and args.series == args.x:
             parser.error("-x and --series must be different columns")

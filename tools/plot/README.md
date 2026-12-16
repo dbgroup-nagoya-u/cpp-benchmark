@@ -176,6 +176,8 @@ cpp-benchmark-plot results.csv -o latency_dist \
   --where thread=8 skew=1.0
 ```
 
+Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
+
 #### Box Plots
 
 Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`).
