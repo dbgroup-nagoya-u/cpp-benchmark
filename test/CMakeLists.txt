@@ -124,6 +124,13 @@ ADD_DBGROUP_TEST("phase_test")
 ADD_DBGROUP_TEST("numeric_locale_test")
 ADD_DBGROUP_TEST("validator_test")
 
+# let CTest schedule multi-threaded tests by the number of their worker threads
+set_tests_properties(
+  "benchmarker_test"
+  "timeline_test"
+  PROPERTIES PROCESSORS ${DBGROUP_TEST_THREAD_NUM}
+)
+
 if(${CPP_BENCH_BUILD_ABSL_FLAGS})
   ADD_DBGROUP_TEST("absl_flags_test")
   target_link_libraries(absl_flags_test PRIVATE

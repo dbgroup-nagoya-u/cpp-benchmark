@@ -18,19 +18,30 @@
 
 ## Installation
 
-Install this directory as a Python package (Python 3.10 or later). For example, add it to `Pipfile` of a benchmark with [pipenv](https://pipenv.pypa.io/), fixing the version by a commit hash as `GIT_TAG` in CMake.
+Install this directory as a Python package (Python 3.12 or later), fixing the version by a commit hash as `GIT_TAG` in CMake. For example, list it in `pyproject.toml` of scripts of a benchmark for [uv](https://docs.astral.sh/uv/).
 
 ```toml
-[packages]
-cpp-benchmark-plot = {git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", ref = "<commit_hash>", subdirectory = "tools/plot"}
+[project]
+name = "<benchmark>-scripts"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = ["cpp-benchmark-plot"]
+
+[tool.uv]
+package = false  # the scripts are run as they are
+
+[tool.uv.sources]
+cpp-benchmark-plot = { git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", rev = "<commit_hash>", subdirectory = "tools/plot" }
 ```
 
 The package provides the `cpp-benchmark-plot` command and the `cpp_benchmark_plot` module, whose `main` runs the command with settings specific to a benchmark (see [Profiles for Benchmarks](#profiles-for-benchmarks)).
 
 ```bash
-pipenv install
-pipenv run cpp-benchmark-plot --help
+# in the directory of `pyproject.toml` (installing the package into `.venv` at the first run)
+uv run cpp-benchmark-plot --help
 ```
+
+Scripts beside `pyproject.toml` can be run directly in the same environment with a shebang `#!/usr/bin/env -S uv run`, because `uv run` finds `pyproject.toml` from the directory of a script. pip can also install the package by `pip install "cpp-benchmark-plot @ git+https://github.com/dbgroup-nagoya-u/cpp-benchmark.git@<commit_hash>#subdirectory=tools/plot"`.
 
 ## Input CSV Files
 
@@ -118,6 +129,18 @@ Figures are output as SVG files by default; use `--format pdf` for PDF files. Th
 
 If some columns other than `-x` and `--series` still have multiple values, the command reports them; fix them by `--where` (e.g., `--where impl=b-tree,yakushima thread=8`).
 
+Conditions have the following operators, and rows must satisfy all the conditions. Quote conditions with `!`, `<`, `>`, or `$` in shells.
+
+- `COL=VAL[,VAL...]` selects rows having any of the values (e.g., `impl=b-tree,yakushima`).
+- `COL!=VAL[,VAL...]` excludes rows having any of the values (e.g., `'op!=Total'`).
+- `COL<VAL`, `COL<=VAL`, `COL>VAL`, and `COL>=VAL` compare values of a numeric column with a value (e.g., `'thread>=8'`).
+
+Values of conditions can also be the following, which do not depend on machines or results:
+
+- `$COL` refers to the value of another column `COL` in each row (e.g., `'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure), and `'thread<=$cpus'` for those without oversubscription).
+- `max()` and `min()` are the maximum and minimum values of a numeric column among rows satisfying the other conditions (e.g., `'thread=max()'`), which are applied after the other conditions.
+- An empty value matches empty cells, such as those of options omitted in some runs (e.g., `retry=` and `retry!=`, or `retry: ""` in config files). A column is numeric if its values other than empty cells are numbers.
+
 ### Throughput
 
 ```bash
@@ -136,6 +159,8 @@ cpp-benchmark-plot results.csv -o throughput_skew \
   -y throughput -x skew \
   --where thread=8
 ```
+
+Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`).
 
 ### Latency
 
@@ -278,7 +303,7 @@ cpp-benchmark-plot --config figures.yaml --only p99 legend
 
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
 - Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
-- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update"]`) or a mapping from columns to values (e.g., `{thread: 8, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them.
+- `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
 - Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.
@@ -315,12 +340,15 @@ axis:
 
 ## Development
 
-Install this directory in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+Refer to a local clone of this repository in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+
+```toml
+# in `pyproject.toml` of a benchmark (a relative path is resolved from the file)
+[tool.uv.sources]
+cpp-benchmark-plot = { path = "<path_to_cpp-benchmark>/tools/plot", editable = true }
+```
 
 ```bash
-# in the directory of Pipfile of a benchmark
-pipenv run pip install -e <path_to_cpp-benchmark>/tools/plot
-
 # in this directory
-ruff format && ruff check
+uvx ruff format && uvx ruff check
 ```

@@ -123,6 +123,18 @@ CORE_COLUMNS = [*METRIC_COLUMNS, "value"]
 # columns ignored on loading: the date and time of each run output by cpp-benchmark-measure
 IGNORED_COLUMNS = ["datetime"]
 
+# a prefix of condition values referring to other columns (e.g., `thread=$cpus`)
+COLUMN_REFERENCE = "$"
+
+# condition values selecting extreme values of columns among rows satisfying the other conditions
+EXTREMES = {"max()": "max", "min()": "min"}
+
+# a condition: a column, an operator, and comma-separated values (e.g., `thread<=$cpus`)
+CONDITION_PATTERN = re.compile(r"(?P<col>[^!<>=]+)(?P<op>!=|<=|>=|=|<|>)(?P<values>.*)")
+
+# operators that keys of conditions in a mapping can end with (e.g., `{thread<=: 8}`)
+KEY_OPERATORS = ("!=", "<", "<=", ">", ">=")
+
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
 
@@ -677,7 +689,9 @@ def is_number(
 def format_value(
     value: Any,
 ) -> str:
-    """Format a value for tick labels and legends."""
+    """Format a value for tick labels and legends (empty for missing values)."""
+    if value is None or (isinstance(value, (float, np.floating)) and np.isnan(value)):
+        return ""
     if isinstance(value, (int, float, np.integer, np.floating)):
         value = float(value)
         if value.is_integer():
@@ -798,12 +812,14 @@ def load_results(
         raise ValueError("input files have different columns")
     df = pd.concat(frames, ignore_index=True)
 
-    # convert numeric columns except metric specifications
+    # convert numeric columns except metric specifications, keeping empty cells (e.g., options
+    # omitted in some runs) as missing values
     for col in df.columns:
         if col in METRIC_COLUMNS:
             continue
+        present = df[col].notna()
         converted = pd.to_numeric(df[col], errors="coerce")
-        if converted.notna().all():
+        if present.any() and converted[present].notna().all():
             df[col] = converted
     if not pd.api.types.is_numeric_dtype(df["value"]):
         raise ValueError("the 'value' column has non-numeric values")
@@ -904,24 +920,97 @@ def trim_timeline(
     return merged.drop(columns=[cutoff])
 
 
+def parse_condition(
+    cond: str,
+) -> tuple[str, str, list[str]] | None:
+    """Split a condition into a column, an operator, and values (None if invalid)."""
+    m = CONDITION_PATTERN.fullmatch(cond)
+    return (m["col"], m["op"], m["values"].split(",")) if m else None
+
+
+def condition_target(
+    df: pd.DataFrame,
+    col: str,
+    value: str,
+    cond: str,
+) -> Any:
+    """Return a value of a condition for a column, or values for each row with `$COL`."""
+    numeric = pd.api.types.is_numeric_dtype(df[col])
+    if value in EXTREMES:
+        if not numeric:
+            raise ValueError(f"'{col}' is not numeric for {value}: {cond}")
+        return getattr(df[col], EXTREMES[value])()
+    if value.startswith(COLUMN_REFERENCE):
+        other = value[len(COLUMN_REFERENCE) :]
+        if other not in df.columns:
+            raise ValueError(f"unknown column in {cond}: {other} (columns: {list(df.columns)})")
+        if numeric and pd.api.types.is_numeric_dtype(df[other]):
+            return df[other].to_numpy()
+        if numeric:
+            raise ValueError(f"'{col}' is numeric, but '{other}' is not: {cond}")
+        return df[other].map(format_value).to_numpy()
+    if numeric:
+        if not is_number(value):
+            raise ValueError(f"'{col}' is numeric, but the condition is not: {cond}")
+        return float(value)
+    return value
+
+
+def match_condition(
+    df: pd.DataFrame,
+    col: str,
+    op: str,
+    values: list[str],
+    cond: str,
+) -> np.ndarray:
+    """Return a mask of rows satisfying a condition."""
+    if op in ("=", "!="):
+        mask = np.zeros(len(df), dtype=bool)
+        numeric = pd.api.types.is_numeric_dtype(df[col])
+        for v in values:
+            if not v:  # an empty value matches empty cells
+                mask |= df[col].isna().to_numpy()
+                continue
+            target = condition_target(df, col, v, cond)
+            if numeric:
+                mask |= np.isclose(df[col], target)
+            else:
+                mask |= (df[col].map(format_value) == target).to_numpy()
+        return mask if op == "=" else ~mask
+    if not pd.api.types.is_numeric_dtype(df[col]):
+        raise ValueError(f"'{col}' is not numeric for {op}: {cond}")
+    if len(values) != 1:
+        raise ValueError(f"{op} requires a single value: {cond}")
+    column = df[col].to_numpy()
+    target = condition_target(df, col, values[0], cond)
+    equal = np.isclose(column, target)
+    less = (column < target) & ~equal
+    return {"<": less, "<=": less | equal, ">": ~less & ~equal, ">=": ~less}[op]
+
+
 def apply_conditions(
     df: pd.DataFrame,
     conditions: list[str],
 ) -> pd.DataFrame:
-    """Select rows that satisfy conditions such as `thread=8` or `impl=b-tree,masstree`."""
+    """Select rows that satisfy conditions such as `thread=8` or `impl=b-tree,masstree`.
+
+    A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
+    or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
+    `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`), or
+    `max()`/`min()`, which is the maximum/minimum value of the column. An empty value matches
+    empty cells (e.g., `retry=` for options omitted in some runs). Conditions with
+    `max()`/`min()` are applied after the others, so that the extremes are those among rows
+    satisfying the other conditions.
+    """
+    parsed = []
     for cond in conditions:
-        col, sep, values = cond.partition("=")
-        if not sep or col not in df.columns:
+        condition = parse_condition(cond)
+        if condition is None or condition[0] not in df.columns:
             raise ValueError(f"invalid condition: {cond} (columns: {list(df.columns)})")
-        candidates = values.split(",")
-        if pd.api.types.is_numeric_dtype(df[col]):
-            if not all(is_number(v) for v in candidates):
-                raise ValueError(f"'{col}' is numeric, but the condition is not: {cond}")
-            mask = np.zeros(len(df), dtype=bool)
-            for v in candidates:
-                mask |= np.isclose(df[col], float(v))
-        else:
-            mask = df[col].isin(candidates).to_numpy()
+        parsed.append((cond, *condition))
+    parsed.sort(key=lambda c: any(v in EXTREMES for v in c[3]))  # stable
+    for cond, col, op, values in parsed:
+        mask = match_condition(df, col, op, values, cond)
         if not mask.any():
             available = ", ".join(format_value(v) for v in df[col].unique())
             raise ValueError(f"no rows match {cond} (available: {available})")
@@ -1267,7 +1356,11 @@ def plot(
     if args.kind in ("bar", "box") and args.series is None:
         # use the same colors as series (e.g., `-x impl`)
         x_values, x_styles = order_series(list(data[args.x].unique()), series_labels)
-    numeric_x = args.kind == "line" and pd.api.types.is_numeric_dtype(data[args.x])
+    numeric_x = (
+        args.kind == "line"
+        and not args.categorical_x
+        and pd.api.types.is_numeric_dtype(data[args.x])
+    )
     if is_dist:
         position = {v: -math.log10(1 - v) for v in x_values}  # "nines" scale
     elif numeric_x:
@@ -1500,7 +1593,10 @@ def build_parser(
         action="extend",
         default=[],
         metavar="COL=VAL[,VAL...]",
-        help="conditions",
+        help="conditions: COL=VAL[,VAL...] (any of the values), COL!=VAL[,VAL...] (none of them), "
+        "or comparisons of numeric columns (COL<VAL, COL<=VAL, COL>VAL, and COL>=VAL), whose "
+        "values may be $COL (the value of another column) or max()/min() (the maximum/minimum "
+        "value among rows satisfying the other conditions)",
     )
     parser.add_argument(
         "--columns",
@@ -1547,6 +1643,12 @@ def build_parser(
         metavar="PT",
         help="a font size of labels in points, to which those of ticks and legends are scaled "
         f"(default: {font_sizes})",
+    )
+    parser.add_argument(
+        "--categorical-x",
+        action="store_true",
+        help="place x values at regular intervals in ascending order even if they are numbers "
+        "(e.g., 0, 1, 2, 4, ... like line charts of spreadsheets)",
     )
     parser.add_argument(
         "--logx",
@@ -1634,6 +1736,11 @@ def parse_args(
         parser.error("--legend-only requires --series for line plots")
     if args.trim_tail and args.x != TIME:
         parser.error(f"--trim-tail requires -x {TIME}")
+    if args.categorical_x:
+        if args.logx:
+            parser.error("--categorical-x conflicts with --logx")
+        if args.along is not None or args.x == PERCENTILE:
+            parser.error(f"--categorical-x cannot be used with --along or -x {PERCENTILE}")
     if args.along is None:
         if args.series is not None and args.series == args.x:
             parser.error("-x and --series must be different columns")
@@ -1765,13 +1872,16 @@ def as_conditions(
 ) -> list[str]:
     """Return conditions given as a list (e.g., `[thread=8]`) or a mapping (`{thread: 8}`)."""
     if isinstance(value, dict):
-        return [
-            f"{col}={','.join(format_value(v) for v in as_list(values))}"
+        # a key ending with an operator (e.g., `thread<=`) uses it instead of `=`
+        conditions = [
+            f"{col}{'' if col.endswith(KEY_OPERATORS) else '='}"
+            f"{','.join(format_value(v) for v in as_list(values))}"
             for col, values in value.items()
         ]
-    conditions = [str(c) for c in as_list(value)]
+    else:
+        conditions = [str(c) for c in as_list(value)]
     for cond in conditions:
-        if "=" not in cond:
+        if parse_condition(cond) is None:
             raise ValueError(
                 f"{name}: invalid condition '{cond}' (quote conditions with commas in a flow "
                 "sequence such as ['op=Read,Update'], or use a mapping such as "

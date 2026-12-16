@@ -7,25 +7,37 @@
 - [Config Files](#config-files)
 - [Values of CLI Options](#values-of-cli-options)
 - [Parameters of Input Files](#parameters-of-input-files)
+- [Varying Parameters One at a Time](#varying-parameters-one-at-a-time)
 - [Output CSV Files](#output-csv-files)
 - [Profiles for Benchmarks](#profiles-for-benchmarks)
 - [Development](#development)
 
 ## Installation
 
-Install this directory as a Python package (Python 3.10 or later). For example, add it to `Pipfile` of a benchmark with [pipenv](https://pipenv.pypa.io/), fixing the version by a commit hash as `GIT_TAG` in CMake.
+Install this directory as a Python package (Python 3.12 or later), fixing the version by a commit hash as `GIT_TAG` in CMake. For example, list it in `pyproject.toml` of scripts of a benchmark for [uv](https://docs.astral.sh/uv/).
 
 ```toml
-[packages]
-cpp-benchmark-measure = {git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", ref = "<commit_hash>", subdirectory = "tools/measure"}
+[project]
+name = "<benchmark>-scripts"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = ["cpp-benchmark-measure"]
+
+[tool.uv]
+package = false  # the scripts are run as they are
+
+[tool.uv.sources]
+cpp-benchmark-measure = { git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", rev = "<commit_hash>", subdirectory = "tools/measure" }
 ```
 
 The package provides the `cpp-benchmark-measure` command and the `cpp_benchmark_measure` module, whose `main` runs the command with settings specific to a benchmark (see [Profiles for Benchmarks](#profiles-for-benchmarks)).
 
 ```bash
-pipenv install
-pipenv run cpp-benchmark-measure --help
+# in the directory of `pyproject.toml` (installing the package into `.venv` at the first run)
+uv run cpp-benchmark-measure --help
 ```
+
+Scripts beside `pyproject.toml` can be run directly in the same environment with a shebang `#!/usr/bin/env -S uv run`, because `uv run` finds `pyproject.toml` from the directory of a script. pip can also install the package by `pip install "cpp-benchmark-measure @ git+https://github.com/dbgroup-nagoya-u/cpp-benchmark.git@<commit_hash>#subdirectory=tools/measure"`.
 
 ## Basic Usage
 
@@ -40,11 +52,14 @@ cpp-benchmark-measure ./build/bench config.yaml -o results.csv --append
 
 # show combinations and generated input files without running benchmarks
 cpp-benchmark-measure ./build/bench config.yaml --dry-run
+
+# vary only some of parameters with defaults (see below)
+cpp-benchmark-measure ./build/bench config.yaml -o results.csv --vary skew,num_thread
 ```
 
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
-- `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement.
+- `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement. It also shows the number of runs for each parameter varied one at a time.
 - Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
 
 ## Config Files
@@ -86,6 +101,7 @@ num_thread: { divide_cpus: 8 }                     # available CPUs divided into
 ```
 
 - Write a comma-separated list as a string (e.g., `target_latency: "0.5,0.99"`), because a list is swept.
+- An empty string gives an option without a value (e.g., `--retry=`), which leaves an optional flag of Abseil unset, and is output as an empty cell.
 - `{start: <a>, stop: <b>, step: <c>}` generates values from `a` to `b` (inclusive) at regular intervals. Use `divide: <n>` (the number of equal parts) or `factor: <r>` (a ratio, e.g., 2 for powers of two) instead of `step` as needed.
 - `{divide_cpus: <n>}` divides the number of available logical CPUs into `n` equal parts, rounding them down, replacing zero with one, and removing duplicates (e.g., `[1, 2, 4, ..., 14, 16]` for `n = 8` with 16 CPUs).
 - Available CPUs are those of the command, so they reflect `numactl` and `taskset`.
@@ -139,11 +155,44 @@ params:
 - Paths are dot-separated keys of mappings and indices of lists. The last key of a path may be new, but the others must exist in the template.
 - A list of `complement` sets one minus each value to each field (e.g., ratios of phases), and a mapping divides it in proportion to the weights. Values of `complement` are also computed in decimal.
 
+## Varying Parameters One at a Time
+
+Parameters and CLI options with `default` are varied one at a time, while the others are fixed to their defaults, instead of all the combinations of their values. This measures performance over each of them in one config file and outputs the results to the same CSV file.
+
+```yaml
+num_thread: { values: { divide_cpus: 8 }, default: { max_cpus: true } }
+
+params:
+  write_ratio:
+    path: workload.ratios.update
+    complement: workload.ratios.read
+    values: { start: 0.0, stop: 1.0, step: 0.1 }
+    default: [0.05, 0.5]  # a value or a list (a range is also allowed)
+  skew:
+    path: workload.skew
+    values: { start: 0.0, stop: 2.0, step: 0.25 }
+    default: 1.0
+  operations:  # without `default`, all the values are combined with each of the others
+    values:
+      read_update: { workload.ratios.read: 0.95 }
+      scan_update: { workload.ratios.scan: 0.95 }
+```
+
+The above config file varies `num_thread` with `write_ratio` of 0.05 and 0.5 and `skew` of 1.0, then `write_ratio` with the number of available CPUs and `skew` of 1.0, and finally `skew` with the others' defaults, for each value of `operations`.
+
+- They are varied in the order of the config file (`params` at its position), and combinations measured before are skipped (e.g., those with all the defaults), so that each combination is measured once.
+- A CLI option with `default` is a mapping of `values` and `default`, whose values are given in the same forms as CLI options.
+- Defaults of a parameter with `path` are given in the same forms as `values`, and those of the other parameters are some of their values (e.g., `default: read_update` or names of templates).
+- `--vary` selects parameters and CLI options to be varied (e.g., `--vary skew` to measure performance over skew parameters again).
+- Parameters and CLI options with `default` can list competitors measured while they are varied with the key of competitors (e.g., `competitors: [b_tree]` for an option used only by some of them). The other competitors are measured with their defaults, and results of each competitor are skipped only if they were measured before.
+
 ## Output CSV Files
 
-Each row consists of `datetime`, the parameters and CLI options in lexicographical order of their names, and the four columns output by cpp-benchmark with `--csv` (e.g., `datetime,num_thread,skew,write_ratio,metric,op,stat,value`). The order does not depend on config files, so that results of equivalent config files can be added to the same CSV file with `--append`.
+Each row consists of `datetime`, the parameters, CLI options, and `cpus` in lexicographical order of their names, and the four columns output by cpp-benchmark with `--csv` (e.g., `datetime,cpus,num_thread,skew,write_ratio,metric,op,stat,value`). The order does not depend on config files, so that results of equivalent config files can be added to the same CSV file with `--append`.
 
 `datetime` is the local date and time when each run starts (e.g., `2026-01-23T12:34:56`), which is also output in the progress to match results with other logs. cpp-benchmark-plot ignores this column.
+
+`cpus` is the number of logical CPUs available in measurement, which `max_cpus` and `divide_cpus` also use (`--dry-run` shows it). Conditions of cpp-benchmark-plot can compare it with the number of threads (e.g., `--where 'num_thread=$cpus'`), which selects results with as many threads as CPUs even if other results oversubscribe CPUs or come from other machines.
 
 CLI options that do not affect performance (`target_latency`, `timeline_interval`, and `timeout`) and those omitted by `null` are not output as columns.
 
@@ -184,12 +233,15 @@ if __name__ == "__main__":
 
 ## Development
 
-Install this directory in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+Refer to a local clone of this repository in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+
+```toml
+# in `pyproject.toml` of a benchmark (a relative path is resolved from the file)
+[tool.uv.sources]
+cpp-benchmark-measure = { path = "<path_to_cpp-benchmark>/tools/measure", editable = true }
+```
 
 ```bash
-# in the directory of Pipfile of a benchmark
-pipenv run pip install -e <path_to_cpp-benchmark>/tools/measure
-
 # in this directory
-ruff format && ruff check
+uvx ruff format && uvx ruff check
 ```
