@@ -277,6 +277,7 @@ class Param:
     name: str
     settings: list[Setting]
     defaults: list[Setting] | None = None  # settings while the others are varied
+    competitors: list[str] | None = None  # competitors while this is varied (None for all)
 
 
 def as_paths(name: str, spec: Any) -> list[str]:
@@ -433,6 +434,7 @@ class Option:
     values: list[Any]  # values to be swept (a single value if fixed)
     column: bool  # whether to output it as a CSV column
     defaults: list[Any] | None = None  # values while the others are varied
+    competitors: list[str] | None = None  # competitors while this is varied (None for all)
 
 
 @dataclass
@@ -449,7 +451,14 @@ class Config:
 
     def run_count(self, run: Run) -> int:
         """Return the number of runs of benchmarks with an input file."""
-        return max(len(self.competitors), 1) * len(run.options) * self.repeat
+        return max(len(run.competitors), 1) * len(run.options) * self.repeat
+
+    def competitors_of(self, factor: str | None) -> list[str]:
+        """Return competitors measured while a parameter or CLI option is varied."""
+        for target in [*self.params, *self.options]:
+            if target.name == factor and target.competitors is not None:
+                return target.competitors
+        return self.competitors
 
     def columns(self) -> list[str]:
         """Return columns added by this script in lexicographical order.
@@ -491,6 +500,29 @@ def parse_option_with_default(name: str, value: Any, column: bool) -> Option:
     )
 
 
+def pop_competitors(
+    where: str, spec: Any, key: str | None, competitors: list[str]
+) -> tuple[Any, list[str] | None]:
+    """Split competitors measured while a parameter or CLI option is varied from its spec.
+
+    Return the spec without them and the competitors (None if not given).
+    """
+    if key is None or not isinstance(spec, dict) or key not in spec:
+        return spec, None
+    if "default" not in spec:
+        raise ConfigError(f"{where}.{key} requires `default`")
+    restricted = spec[key]
+    if not isinstance(restricted, list):
+        restricted = [restricted] if restricted else []
+    restricted = [str(c) for c in restricted]
+    if not restricted:
+        raise ConfigError(f"{where}.{key} must be a competitor or a non-empty list of them")
+    unknown = [c for c in restricted if c not in competitors]
+    if unknown:
+        raise ConfigError(f"{where}.{key} must be some of `{key}`: {unknown}")
+    return {k: v for k, v in spec.items() if k != key}, restricted
+
+
 def load_config(path: Path, profile: Profile) -> Config:
     """Load and validate a config file."""
     raw = load_yaml(path)
@@ -498,12 +530,26 @@ def load_config(path: Path, profile: Profile) -> Config:
         raise ConfigError(f"{path} must be a mapping")
     base_dir = path.resolve().parent
 
+    competitors: list[str] = []
+    competitors_key = profile.competitors.key if profile.competitors else None
+    if competitors_key:
+        raw_competitors = raw.get(competitors_key)
+        if not isinstance(raw_competitors, list):
+            raw_competitors = [raw_competitors] if raw_competitors else []
+        if not raw_competitors:
+            raise ConfigError(f"give `{competitors_key}` to select competitors")
+        competitors = [str(c) for c in raw_competitors]
+
     params_raw = raw.get("params") or {}
     if not isinstance(params_raw, dict):
         raise ConfigError("params must be a mapping")
-    params = [
-        parse_param_with_default(str(name), spec, base_dir) for name, spec in params_raw.items()
-    ]
+    params = []
+    for name, spec in params_raw.items():
+        name = str(name)
+        spec, restricted = pop_competitors(f"params.{name}", spec, competitors_key, competitors)
+        param = parse_param_with_default(name, spec, base_dir)
+        param.competitors = restricted
+        params.append(param)
 
     template = raw.get("template")
     switchers = [p.name for p in params if p.settings[0].template is not None]
@@ -526,7 +572,10 @@ def load_config(path: Path, profile: Profile) -> Config:
             raise ConfigError(f"--{name} cannot be given by config files")
         if value is None:  # use the default value
             continue
-        options.append(parse_option_with_default(name, value, name not in non_columns))
+        value, restricted = pop_competitors(name, value, competitors_key, competitors)
+        option = parse_option_with_default(name, value, name not in non_columns)
+        option.competitors = restricted
+        options.append(option)
 
     # parameters and CLI options with defaults in the order of the config file
     factors = []
@@ -550,19 +599,10 @@ def load_config(path: Path, profile: Profile) -> Config:
     if not isinstance(repeat, int) or isinstance(repeat, bool) or repeat < 1:
         raise ConfigError("repeat must be a positive integer")
 
-    competitors = []
-    if profile.competitors:
-        key = profile.competitors.key
-        competitors = raw.get(key)
-        if not isinstance(competitors, list):
-            competitors = [competitors] if competitors else []
-        if not competitors:
-            raise ConfigError(f"give `{key}` to select competitors")
-
     return Config(
         template=None if template is None else base_dir / template,
         params=params,
-        competitors=[str(c) for c in competitors],
+        competitors=competitors,
         options=options,
         repeat=repeat,
         profile=profile,
@@ -583,6 +623,7 @@ class Run:
     content: str | None  # an input file in YAML format (None without templates)
     options: list[tuple[Any, ...]]  # combinations of CLI option values
     factor: str | None = None  # a varied parameter or CLI option (None without defaults)
+    competitors: list[str] = field(default_factory=list)  # competitors of these combinations
 
 
 def option_arg(name: str, value: Any) -> str:
@@ -628,9 +669,10 @@ def build_runs(config: Config, vary: Collection[str] | None = None) -> list[Run]
         factors = [f for f in factors if f in vary]
     cache: dict[Path, Any] = {}
     contents: dict[tuple[str, ...], str | None] = {}
-    measured: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
+    measured: set[tuple[tuple[str, ...], tuple[str, ...], str | None]] = set()
     runs = []
     for factor in factors or [None]:
+        candidates: list[str | None] = [*config.competitors_of(factor)] or [None]
         param_values = [
             p.settings if p.defaults is None or p.name == factor else p.defaults
             for p in config.params
@@ -642,17 +684,21 @@ def build_runs(config: Config, vary: Collection[str] | None = None) -> list[Run]
         option_combinations = list(itertools.product(*option_values))
         for settings in itertools.product(*param_values):
             labels = tuple(s.label for s in settings)
-            options = []
+            # group combinations by competitors not measured before
+            groups: dict[tuple[str | None, ...], list[tuple[Any, ...]]] = {}
             for values in option_combinations:
-                key = (labels, tuple(format_value(v) for v in values))
-                if key not in measured:
-                    measured.add(key)
-                    options.append(values)
-            if not options:
+                formatted = tuple(format_value(v) for v in values)
+                remaining = tuple(i for i in candidates if (labels, formatted, i) not in measured)
+                if remaining:
+                    measured.update((labels, formatted, i) for i in remaining)
+                    groups.setdefault(remaining, []).append(values)
+            if not groups:
                 continue
             if labels not in contents:
                 contents[labels] = build_input(config, settings, cache)
-            runs.append(Run(list(labels), contents[labels], options, factor))
+            for remaining, options in groups.items():
+                selected = [i for i in remaining if i is not None]
+                runs.append(Run(list(labels), contents[labels], options, factor, selected))
     return runs
 
 
@@ -745,7 +791,7 @@ def measure(
                 input_path.write_text(run.content)
                 inputs.append(str(input_path))
             conditions = [f"{n}={v}" for n, v in zip(names, run.labels, strict=True)]
-            for impl, values in itertools.product(config.competitors or [None], run.options):
+            for impl, values in itertools.product(run.competitors or [None], run.options):
                 options = list(zip(config.options, values, strict=True))
                 cmd = [
                     str(bench_bin),
@@ -793,12 +839,21 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
     """Output combinations and generated input files without running benchmarks."""
     print(f"# columns: {header}")
     print(f"# {CPUS_COLUMN}: {available_cpus()} (available logical CPUs)")
-    counts = [f"{sum(len(r.options) for r in runs)} combinations"]
-    if config.profile.competitors:
-        counts.append(f"{len(config.competitors)} competitors")
-    counts.append(f"{config.repeat} repeats")
     total = sum(config.run_count(r) for r in runs)
-    print(f"# {' x '.join(counts)} = {total} runs")
+    combinations = sum(len(r.options) for r in runs)
+    restricted = [t.name for t in [*config.params, *config.options] if t.competitors is not None]
+    if restricted:
+        pairs = sum(max(len(r.competitors), 1) * len(r.options) for r in runs)
+        print(
+            f"# {pairs} pairs of {combinations} combinations and competitors (restricted while "
+            f"varying {', '.join(restricted)}) x {config.repeat} repeats = {total} runs"
+        )
+    else:
+        counts = [f"{combinations} combinations"]
+        if config.profile.competitors:
+            counts.append(f"{len(config.competitors)} competitors")
+        counts.append(f"{config.repeat} repeats")
+        print(f"# {' x '.join(counts)} = {total} runs")
     for factor in config.factors:
         if any(r.factor == factor for r in runs):
             n = sum(config.run_count(r) for r in runs if r.factor == factor)
@@ -807,11 +862,13 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
         if p.defaults is not None:
             values = ", ".join(s.label for s in p.settings)
             defaults = ", ".join(s.label for s in p.defaults)
-            print(f"# params: {p.name}={values} (default: {defaults})")
+            only = f"; only {', '.join(p.competitors)}" if p.competitors is not None else ""
+            print(f"# params: {p.name}={values} (default: {defaults}{only})")
     for o in config.options:
         values = ", ".join(option_arg(o.name, v) for v in o.values)
         if o.defaults is not None:
-            values += f" (default: {', '.join(option_arg(o.name, v) for v in o.defaults)})"
+            only = f"; only {', '.join(o.competitors)}" if o.competitors is not None else ""
+            values += f" (default: {', '.join(option_arg(o.name, v) for v in o.defaults)}{only})"
         print(f"# options: {values}{'' if o.column else ' (not a column)'}")
     swept = swept_options(config, runs)
     first = 1
@@ -827,6 +884,8 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
         print(f"---\n# {conditions or 'no parameters'}")
         if run.factor is not None:
             print(f"# varying {run.factor}")
+        if run.competitors != config.competitors:
+            print(f"# competitors: {', '.join(run.competitors)}")
         for i, o in enumerate(config.options):
             if o.name in swept:
                 values = dict.fromkeys(format_value(v[i]) for v in run.options)

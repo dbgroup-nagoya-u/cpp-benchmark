@@ -90,6 +90,7 @@ num_thread: { divide_cpus: 8 }                     # available CPUs divided into
 ```
 
 - Write a comma-separated list as a string (e.g., `target_latency: "0.5,0.99"`), because a list is swept.
+- An empty string gives an option without a value (e.g., `--retry=`), which leaves an optional flag of Abseil unset, and is output as an empty cell.
 - `{start: <a>, stop: <b>, step: <c>}` generates values from `a` to `b` (inclusive) at regular intervals. Use `divide: <n>` (the number of equal parts) or `factor: <r>` (a ratio, e.g., 2 for powers of two) instead of `step` as needed.
 - `{divide_cpus: <n>}` divides the number of available logical CPUs into `n` equal parts, rounding them down, replacing zero with one, and removing duplicates (e.g., `[1, 2, 4, ..., 14, 16]` for `n = 8` with 16 CPUs).
 - Available CPUs are those of the command, so they reflect `numactl` and `taskset`.
@@ -172,6 +173,7 @@ The above config file varies `num_thread` with `write_ratio` of 0.05 and 0.5 and
 - A CLI option with `default` is a mapping of `values` and `default`, whose values are given in the same forms as CLI options.
 - Defaults of a parameter with `path` are given in the same forms as `values`, and those of the other parameters are some of their values (e.g., `default: read_update` or names of templates).
 - `--vary` selects parameters and CLI options to be varied (e.g., `--vary skew` to measure performance over skew parameters again).
+- Parameters and CLI options with `default` can list competitors measured while they are varied with the key of competitors (e.g., `competitors: [b_tree]` for an option used only by some of them). The other competitors are measured with their defaults, and results of each competitor are skipped only if they were measured before.
 
 ## Output CSV Files
 
