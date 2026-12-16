@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Plot results of benchmarks with cpp-benchmark as SVG or PDF figures"
 readme = "README.md"
 license = "Apache-2.0"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = [
   "fonttools",
   "matplotlib>=3.7",

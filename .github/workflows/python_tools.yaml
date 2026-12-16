@@ -1,0 +1,50 @@
+name: Python Tools
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+    - name: Clone Main Repository
+      uses: actions/checkout@v4
+
+    - name: Check Formats
+      shell: bash
+      run: pipx run ruff format --check tools
+
+    - name: Check Lint Rules
+      shell: bash
+      run: pipx run ruff check tools
+
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.14"]
+
+    steps:
+    - name: Clone Main Repository
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+
+    - name: Install Packages
+      shell: bash
+      run: pip install ./tools/measure ./tools/plot
+
+    - name: Run Commands
+      shell: bash
+      run: |
+        cpp-benchmark-measure --help > /dev/null
+        cpp-benchmark-plot --help > /dev/null
