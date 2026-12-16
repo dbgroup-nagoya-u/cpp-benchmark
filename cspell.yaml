@@ -128,12 +128,15 @@ words:
   - endforeach
   - endfunction
   - getaffinity
+  - getconf
   - gflags
   - JPNP
   - KAKENHI
   - NEDO
+  - NPROCESSORS
   - NUMA
   - numactl
+  - ONLN
   - pipx
   - setarch
   - STREQUAL
