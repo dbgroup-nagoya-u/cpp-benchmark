@@ -689,7 +689,9 @@ def is_number(
 def format_value(
     value: Any,
 ) -> str:
-    """Format a value for tick labels and legends."""
+    """Format a value for tick labels and legends (empty for missing values)."""
+    if value is None or (isinstance(value, (float, np.floating)) and np.isnan(value)):
+        return ""
     if isinstance(value, (int, float, np.integer, np.floating)):
         value = float(value)
         if value.is_integer():
@@ -810,12 +812,14 @@ def load_results(
         raise ValueError("input files have different columns")
     df = pd.concat(frames, ignore_index=True)
 
-    # convert numeric columns except metric specifications
+    # convert numeric columns except metric specifications, keeping empty cells (e.g., options
+    # omitted in some runs) as missing values
     for col in df.columns:
         if col in METRIC_COLUMNS:
             continue
+        present = df[col].notna()
         converted = pd.to_numeric(df[col], errors="coerce")
-        if converted.notna().all():
+        if present.any() and converted[present].notna().all():
             df[col] = converted
     if not pd.api.types.is_numeric_dtype(df["value"]):
         raise ValueError("the 'value' column has non-numeric values")
@@ -964,6 +968,9 @@ def match_condition(
         mask = np.zeros(len(df), dtype=bool)
         numeric = pd.api.types.is_numeric_dtype(df[col])
         for v in values:
+            if not v:  # an empty value matches empty cells
+                mask |= df[col].isna().to_numpy()
+                continue
             target = condition_target(df, col, v, cond)
             if numeric:
                 mask |= np.isclose(df[col], target)
@@ -990,7 +997,8 @@ def apply_conditions(
     A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
     or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
     `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`), or
-    `max()`/`min()`, which is the maximum/minimum value of the column. Conditions with
+    `max()`/`min()`, which is the maximum/minimum value of the column. An empty value matches
+    empty cells (e.g., `retry=` for options omitted in some runs). Conditions with
     `max()`/`min()` are applied after the others, so that the extremes are those among rows
     satisfying the other conditions.
     """

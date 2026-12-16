@@ -128,6 +128,7 @@ Values of conditions can also be the following, which do not depend on machines 
 
 - `$COL` refers to the value of another column `COL` in each row (e.g., `'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure), and `'thread<=$cpus'` for those without oversubscription).
 - `max()` and `min()` are the maximum and minimum values of a numeric column among rows satisfying the other conditions (e.g., `'thread=max()'`), which are applied after the other conditions.
+- An empty value matches empty cells, such as those of options omitted in some runs (e.g., `retry=` and `retry!=`, or `retry: ""` in config files). A column is numeric if its values other than empty cells are numbers.
 
 ### Throughput
 
