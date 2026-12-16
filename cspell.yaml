@@ -72,8 +72,6 @@ overrides:
       - numpy
       - Okabe
       - PACMMOD
-      - pipenv
-      - Pipfile
       - pyproject
       - pyyaml
       - rcdefaults
@@ -85,6 +83,7 @@ overrides:
       - stixsans
       - textcoords
       - ttflist
+      - venv
       - VORG
       - whishi
       - whiskerprops
@@ -113,8 +112,6 @@ overrides:
       - fromenv
       - helpfull
       - pathlib
-      - pipenv
-      - Pipfile
       - pyproject
       - pyyaml
       - setuptools
@@ -122,6 +119,7 @@ overrides:
       - timespec
       - tryfromenv
       - undefok
+      - venv
     # cspell:enable
 words:
   - absl

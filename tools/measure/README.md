@@ -14,19 +14,30 @@
 
 ## Installation
 
-Install this directory as a Python package (Python 3.10 or later). For example, add it to `Pipfile` of a benchmark with [pipenv](https://pipenv.pypa.io/), fixing the version by a commit hash as `GIT_TAG` in CMake.
+Install this directory as a Python package (Python 3.12 or later), fixing the version by a commit hash as `GIT_TAG` in CMake. For example, list it in `pyproject.toml` of scripts of a benchmark for [uv](https://docs.astral.sh/uv/).
 
 ```toml
-[packages]
-cpp-benchmark-measure = {git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", ref = "<commit_hash>", subdirectory = "tools/measure"}
+[project]
+name = "<benchmark>-scripts"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = ["cpp-benchmark-measure"]
+
+[tool.uv]
+package = false  # the scripts are run as they are
+
+[tool.uv.sources]
+cpp-benchmark-measure = { git = "https://github.com/dbgroup-nagoya-u/cpp-benchmark.git", rev = "<commit_hash>", subdirectory = "tools/measure" }
 ```
 
 The package provides the `cpp-benchmark-measure` command and the `cpp_benchmark_measure` module, whose `main` runs the command with settings specific to a benchmark (see [Profiles for Benchmarks](#profiles-for-benchmarks)).
 
 ```bash
-pipenv install
-pipenv run cpp-benchmark-measure --help
+# in the directory of `pyproject.toml` (installing the package into `.venv` at the first run)
+uv run cpp-benchmark-measure --help
 ```
+
+Scripts beside `pyproject.toml` can be run directly in the same environment with a shebang `#!/usr/bin/env -S uv run`, because `uv run` finds `pyproject.toml` from the directory of a script. pip can also install the package by `pip install "cpp-benchmark-measure @ git+https://github.com/dbgroup-nagoya-u/cpp-benchmark.git@<commit_hash>#subdirectory=tools/measure"`.
 
 ## Basic Usage
 
@@ -222,12 +233,15 @@ if __name__ == "__main__":
 
 ## Development
 
-Install this directory in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+Refer to a local clone of this repository in the editable mode to try changes with a benchmark, and check them by [ruff](https://docs.astral.sh/ruff/) (configured in `pyproject.toml`).
+
+```toml
+# in `pyproject.toml` of a benchmark (a relative path is resolved from the file)
+[tool.uv.sources]
+cpp-benchmark-measure = { path = "<path_to_cpp-benchmark>/tools/measure", editable = true }
+```
 
 ```bash
-# in the directory of Pipfile of a benchmark
-pipenv run pip install -e <path_to_cpp-benchmark>/tools/measure
-
 # in this directory
-ruff format && ruff check
+uvx ruff format && uvx ruff check
 ```
