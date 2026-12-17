@@ -29,7 +29,11 @@
 sudo apt update && sudo apt install -y \
   build-essential \
   cmake
+cd <path_to_your_workspace>
+git clone https://github.com/dbgroup-nagoya-u/cpp-benchmark.git
 ```
+
+CMake fetches the other dependencies during the configuration: [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility), [Abseil](https://abseil.io/) if `CPP_BENCH_BUILD_ABSL_FLAGS` is `ON`, and [GoogleTest](https://github.com/google/googletest) for unit tests.
 
 ### Build Options
 
@@ -48,12 +52,11 @@ sudo apt update && sudo apt install -y \
 ### Build and Run Unit Tests
 
 ```bash
-mkdir build && cd build
-cmake .. \
+cmake -S . -B build/release \
   -DCMAKE_BUILD_TYPE=Release \
   -DCPP_BENCH_BUILD_TESTS=ON
-cmake --build . --parallel --config Release
-ctest -C Release
+cmake --build build/release --parallel
+ctest --test-dir build/release
 ```
 
 ## Usage
