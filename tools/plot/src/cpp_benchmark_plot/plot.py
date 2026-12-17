@@ -2729,10 +2729,18 @@ def load_config(
                 "are not columns of 'foreach'"
             )
 
+        texts = {k: options[k] for k in ("xlabel", "ylabel") if isinstance(options.get(k), str)}
+        unknown = set().union(*(placeholders(t) for t in texts.values())) - set(foreach)
+        if unknown:
+            raise ValueError(
+                f"{name}: placeholders in xlabel/ylabel ({', '.join(sorted(unknown))}) are not "
+                "columns of 'foreach'"
+            )
+
         for combination in itertools.product(*foreach.values()):
             values = {k: format_value(v) for k, v in zip(foreach, combination, strict=True)}
             expanded = dict(options)
-            expanded |= {k: m.format(**values) for k, m in metrics.items()}
+            expanded |= {k: m.format(**values) for k, m in (metrics | texts).items()}
             expanded["where"] = options["where"] + [
                 f"{k}={v}" for k, v in values.items() if k not in embedded
             ]
