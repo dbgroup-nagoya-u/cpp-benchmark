@@ -997,6 +997,7 @@ def match_condition(
     if op in ("=", "!="):
         mask = np.zeros(len(df), dtype=bool)
         numeric = pd.api.types.is_numeric_dtype(df[col])
+        formatted = None  # values of the column as strings (formatted once if needed)
         for v in values:
             if not v:  # an empty value matches empty cells
                 mask |= df[col].isna().to_numpy()
@@ -1005,7 +1006,9 @@ def match_condition(
             if numeric:
                 mask |= np.isclose(df[col], target)
             else:
-                mask |= (df[col].map(format_value) == target).to_numpy()
+                if formatted is None:
+                    formatted = df[col].map(format_value).to_numpy()
+                mask |= formatted == target
         return mask if op == "=" else ~mask
     if not pd.api.types.is_numeric_dtype(df[col]):
         raise ValueError(f"'{col}' is not numeric for {op}: {cond}")
@@ -1386,6 +1389,7 @@ def plot(
 
     # place x values on numeric or categorical positions
     is_dist = args.x == PERCENTILE
+    nines = is_dist and not args.categorical_x  # percentiles on a "nines" scale
     is_box = args.kind == "box"
     x_values = order_x_values(list(data[args.x].unique()), args.x, args.where)
     x_styles = None  # styles for each x value if bars/boxes are colored by x values
@@ -1399,7 +1403,7 @@ def plot(
     )
     if args.logx is not None and not numeric_x:
         raise ValueError(f"--logx requires numeric values of -x {args.x}")
-    if is_dist and not args.categorical_x:
+    if nines:
         if max(x_values) >= 1:
             raise ValueError(
                 "the nines scale of percentiles cannot place 1.0 (i.e., the maximum); "
@@ -1478,7 +1482,7 @@ def plot(
     else:
         logy = log_base(args.logy, 10)
     set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
-    if is_dist and not args.categorical_x:
+    if nines:
         # P50, P90, P99, ... within the range of the given percentiles
         lo, hi = min(x_values) - 1e-9, max(x_values) + 1e-9
         ticks = [q for q in [0.5] + [1 - 10**-k for k in range(1, 7)] if lo <= q <= hi]
@@ -1763,10 +1767,9 @@ def build_parser(
 
 def parse_args(
     argv: list[str],
-    profile: Profile,
+    parser: argparse.ArgumentParser,
 ) -> argparse.Namespace:
-    """Parse command line arguments."""
-    parser = build_parser(profile)
+    """Parse command line arguments with a parser built by `build_parser`."""
     args = parser.parse_args(argv)
     if args.config is not None:
         given = [
@@ -1887,15 +1890,18 @@ def load_labels(
 
 def output_figure(
     args: argparse.Namespace,
-    cache: dict[Any, pd.DataFrame],
+    cache: dict[Any, Any],
     profile: Profile,
 ) -> None:
-    """Output a figure specified by parsed arguments (loaded results are cached)."""
+    """Output a figure specified by parsed arguments (loaded results and labels are cached)."""
     op_as_key = OP in (args.x, args.series, args.along)
     series = [args.series] if args.series is not None else []
-    labels = load_labels(args.labels, profile)
+    labels_key = ("labels", args.labels)
+    if labels_key not in cache:
+        cache[labels_key] = load_labels(args.labels, profile)
+    labels = cache[labels_key]
 
-    cache_key = (tuple(args.csv), tuple(args.columns or []))
+    cache_key = ("csv", tuple(args.csv), tuple(args.columns or []))
     if cache_key not in cache:
         cache[cache_key] = load_results(args.csv, args.columns, profile.column_prefixes)
     df = cache[cache_key]
@@ -2080,8 +2086,9 @@ def output_figures(
     profile: Profile,
 ) -> int:
     """Output figures in a config file and report failed ones."""
+    parser = build_parser(profile)
     try:
-        figures = load_config(args.config, build_parser(profile))
+        figures = load_config(args.config, parser)
     except (OSError, ValueError, yaml.YAMLError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -2091,12 +2098,12 @@ def output_figures(
             print(f"ERROR: no figures match {', '.join(args.only)}", file=sys.stderr)
             return 1
 
-    cache: dict[Any, pd.DataFrame] = {}
+    cache: dict[Any, Any] = {}
     failed = []
     for i, (output, argv) in enumerate(figures, start=1):
         print(f"[{i}/{len(figures)}] {output}", file=sys.stderr)
         try:
-            output_figure(parse_args(argv, profile), cache, profile)
+            output_figure(parse_args(argv, parser), cache, profile)
         except SystemExit:
             failed.append(output)  # argparse has already reported the error
         except (OSError, ValueError, yaml.YAMLError) as e:
@@ -2124,7 +2131,7 @@ def main(
     `argv` defaults to `sys.argv[1:]`.
     """
     profile = profile or Profile()
-    args = parse_args(sys.argv[1:] if argv is None else argv, profile)
+    args = parse_args(sys.argv[1:] if argv is None else argv, build_parser(profile))
     try:
         setup_fonts()
     except OSError as e:
