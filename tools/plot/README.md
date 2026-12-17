@@ -108,7 +108,7 @@ if __name__ == "__main__":
 
 The following examples assume that columns `impl`, `thread`, and `skew` are prepended to results and named by a profile (or `--columns`).
 
-Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. Repeated results are averaged (see `--agg`).
+Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. A legend of another column (e.g., `--series page_size --where impl=b-tree`) is titled by its axis label, which `--legend-title` overrides (`''` for none). Repeated results are averaged (see `--agg`).
 
 ```bash
 # throughput over the number of threads
@@ -351,7 +351,7 @@ cpp-benchmark-plot --config figures.yaml --format svg
 
 ## Display Names
 
-A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, and hatches) among figures. Axis labels in this file override those of a profile.
+A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, and hatches) among figures. Series not in this file follow them in order of appearance (numbers in ascending order), and start from the first style if none of the series are in this file (e.g., `--series page_size`). Axis labels in this file override those of a profile.
 
 ```yaml
 series:

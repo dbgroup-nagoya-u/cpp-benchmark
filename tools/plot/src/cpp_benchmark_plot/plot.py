@@ -1252,16 +1252,20 @@ def order_series(
     values: list[Any],
     labels: dict[Any, str],
 ) -> tuple[list[Any], list[int]]:
-    """Order series by the label file first and then by appearance.
+    """Order series by the label file first and then by appearance (numbers in ascending order).
 
     Styles are assigned by positions in the label file so that each series has the same
-    style among figures even if some series are absent.
+    style among figures even if some series are absent. Series not in the file follow them,
+    but start from the first style if none are in the file (e.g., `--series page_size`).
     """
     keys = [format_value(key) for key in labels]
     ordered = [v for key in keys for v in values if format_value(v) == key]
     others = [v for v in values if v not in ordered]
+    if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
+        others.sort()
+    offset = len(keys) if ordered else 0
     styles = [keys.index(format_value(v)) for v in ordered]
-    styles += list(range(len(keys), len(keys) + len(others)))
+    styles += list(range(offset, offset + len(others)))
     return ordered + others, styles
 
 
@@ -1930,19 +1934,33 @@ def save_figure(
         # output only a legend in one row to share it among figures
         plt.close(fig)
         fig = plt.figure(layout="none")
-        fig.legend(handles, texts, loc="center", ncol=args.legend_ncol or len(handles))
+        fig.legend(
+            handles,
+            texts,
+            loc="center",
+            ncol=args.legend_ncol or len(handles),
+            title=args.legend_title or None,
+        )
         bbox = "tight"  # crop the figure to the legend
     elif args.series is not None and args.legend != "none":
+        title = args.legend_title or None
         if args.legend == "top":
             ncol = args.legend_ncol or min(series_count, 4)
             if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
                 # put the legend in the figure to keep the figure size
-                fig.legend(handles, texts, loc="outside upper center", ncol=ncol)
+                fig.legend(handles, texts, loc="outside upper center", ncol=ncol, title=title)
             else:
-                fig.legend(handles, texts, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=ncol)
+                fig.legend(
+                    handles,
+                    texts,
+                    loc="lower center",
+                    bbox_to_anchor=(0.5, 1.0),
+                    ncol=ncol,
+                    title=title,
+                )
                 fig.tight_layout(pad=0.1)
         else:
-            ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1)
+            ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1, title=title)
     if not args.legend_only:
         fit()  # after the legend, which may shrink the axes
 
@@ -2423,6 +2441,11 @@ def build_parser(
     )
     parser.add_argument("--legend-ncol", type=int, help="the number of legend columns")
     parser.add_argument(
+        "--legend-title",
+        help="a title of the legend (default: the axis label of --series if it is not the "
+        "default one, e.g., 'Page size [bytes]' for --series page_size; '' for none)",
+    )
+    parser.add_argument(
         "--legend-only",
         action="store_true",
         help="output only a legend (in one row by default) to share it among figures",
@@ -2634,6 +2657,9 @@ def output_figure(
     if labels_key not in cache:
         cache[labels_key] = load_labels(args.labels, profile)
     labels = cache[labels_key]
+    if args.legend_title is None and args.series not in (None, profile.series):
+        # series other than competitors have no meanings without a title (e.g., page sizes)
+        args.legend_title = labels["axis"].get(args.series, args.series)
 
     cache_key = ("csv", tuple(args.csv), tuple(args.columns or []))
     if cache_key not in cache:
