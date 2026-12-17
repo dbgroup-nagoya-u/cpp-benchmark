@@ -1380,7 +1380,7 @@ def plot(
     data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
 
     # scale values by a unit
-    factor, unit = choose_unit(y.unit, data["y"].max(), args.y_unit)
+    factor, unit = choose_unit(y.unit, data["y"].max(), args.yunit)
     for col in ["y", "std", "min", "max"]:
         data[col] = data[col] / factor
 
@@ -1526,8 +1526,8 @@ def plot_parametric(
 
     # scale values by units
     x_cols, y_cols = ("x", "x_std", "x_min", "x_max"), ("y", "std", "min", "max")
-    x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.x_unit)
-    y_factor, y_unit = choose_unit(y.unit, data["y"].max(), args.y_unit)
+    x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
+    y_factor, y_unit = choose_unit(y.unit, data["y"].max(), args.yunit)
     for cols, factor in ((x_cols, x_factor), (y_cols, y_factor)):
         for col in cols:
             data[col] = data[col] / factor
@@ -1610,6 +1610,7 @@ def build_parser(
     parser.add_argument(
         "--only",
         nargs="+",
+        action="extend",
         metavar="TEXT",
         help="output only figures whose output paths contain any of the texts (with --config)",
     )
@@ -1733,8 +1734,8 @@ def build_parser(
     parser.add_argument("--xmax", type=float, help="the maximum of the x-axis")
     parser.add_argument("--ymin", type=float, help="the minimum of the y-axis")
     parser.add_argument("--ymax", type=float, help="the maximum of the y-axis")
-    parser.add_argument("--x-unit", help="a unit of the x-axis with --along (e.g., Mops/s)")
-    parser.add_argument("--y-unit", help="a unit of the y-axis (e.g., Mops/s, us, MiB)")
+    parser.add_argument("--xunit", help="a unit of the x-axis with --along (e.g., Mops/s)")
+    parser.add_argument("--yunit", help="a unit of the y-axis (e.g., Mops/s, us, MiB)")
     parser.add_argument("--xlabel", help="a label of the x-axis")
     parser.add_argument("--ylabel", help="a label of the y-axis (including units)")
     parser.add_argument(
@@ -1815,8 +1816,8 @@ def parse_args(
             parser.error("-x and --series must be different columns")
         if args.annotate:
             parser.error("--annotate requires --along")
-        if args.x_unit is not None:
-            parser.error("--x-unit requires --along")
+        if args.xunit is not None:
+            parser.error("--xunit requires --along")
     else:
         if args.kind != "line":
             parser.error("--along supports only line plots")

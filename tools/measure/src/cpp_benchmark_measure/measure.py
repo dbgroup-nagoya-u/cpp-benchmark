@@ -34,7 +34,7 @@ Examples:
   %(prog)s ./build/bench config.yaml --dry-run
 
   # vary only some of parameters with defaults
-  %(prog)s ./build/bench config.yaml -o results.csv --vary skew,num_thread
+  %(prog)s ./build/bench config.yaml -o results.csv --vary skew num_thread
 """
 
 from __future__ import annotations
@@ -917,10 +917,10 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--vary",
-        action="append",
-        metavar="NAMES",
-        help="vary only parameters or CLI options with defaults in comma-separated names "
-        "(can be repeated)",
+        nargs="+",
+        action="extend",
+        metavar="NAME",
+        help="vary only parameters or CLI options with defaults",
     )
     parser.add_argument(
         "--dry-run",
@@ -944,17 +944,17 @@ def main(
     `argv` defaults to `sys.argv[1:]`.
     """
     profile = profile or Profile()
-    args = build_parser(profile).parse_args(sys.argv[1:] if argv is None else argv)
+    parser = build_parser(profile)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.append and args.output is None:
+        parser.error("--append requires -o")
     try:
-        if args.append and args.output is None:
-            raise ConfigError("--append requires -o")
         if not args.bench_bin.is_file():
             raise ConfigError(f"no benchmark binary: {args.bench_bin}")
         args.bench_bin = args.bench_bin.absolute()  # not searched in PATH
         config = load_config(args.config, profile)
         validate_config(args.bench_bin, config)
-        vary = [n for names in args.vary or [] for n in names.split(",") if n]
-        runs = build_runs(config, vary)
+        runs = build_runs(config, args.vary)
         header = csv_row(config.header())
         if args.dry_run:
             show_plan(config, runs, header)

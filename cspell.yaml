@@ -95,6 +95,7 @@ overrides:
       - xtick
       - xticklabels
       - xticks
+      - xunit
       - xytext
       - yakushima
       - yerr
@@ -102,6 +103,7 @@ overrides:
       - ylim
       - yscale
       - ytick
+      - yunit
     # cspell:enable
   # Abseil flags and packaging terms in the Python tool for measurement
   - filename: "tools/measure/**"
