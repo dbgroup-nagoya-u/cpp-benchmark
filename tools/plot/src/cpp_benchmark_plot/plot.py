@@ -1118,9 +1118,10 @@ def aggregate(
     df: pd.DataFrame,
     keys: list[str],
     method: str,
+    dropna: bool = True,
 ) -> pd.DataFrame:
-    """Aggregate repeated results."""
-    grouped = df.groupby(keys, sort=False)["value"]
+    """Aggregate repeated results, dropping those with empty keys unless `dropna` is False."""
+    grouped = df.groupby(keys, sort=False, dropna=dropna)["value"]
     result = grouped.agg(["mean", "median", "std", "min", "max", "count"]).reset_index()
     result["y"] = result[method]
     result["std"] = result["std"].fillna(0.0)
@@ -1152,7 +1153,8 @@ def normalize(
 
     Each row is divided by the baseline with the same values of the other keys: e.g., results
     of each series by those of `impl=std_mutex` at the same x value (speedups), or those at
-    each x value by those of `thread=1` in the same series (scalability).
+    each x value by those of `thread=1` in the same series (scalability). An empty value selects
+    results with empty cells (e.g., `max_retry=` for those without the option).
     """
     col, _, values = parse_condition(base) or ("", "", [])  # validated by `parse_args`
     others = [k for k in keys if k != col]
@@ -1357,7 +1359,7 @@ def relative_label(
     if col == args.series:
         base = display_name(values[0], series_labels)
     else:
-        base = f"{axis_labels.get(col, col)} = {values[0]}"
+        base = f"{axis_labels.get(col, col)} = {values[0] or 'none'}"
     sep = "\n" if args.format in UNIT_ON_NEW_LINE else " "
     return f"{name}{sep}(vs. {base})"
 
@@ -2419,8 +2421,11 @@ def parse_args(
         parser.error("box plots do not support --error-bar")
     if args.normalize is not None:
         cond = parse_condition(args.normalize)
-        if cond is None or cond[1] != "=" or len(cond[2]) != 1 or not cond[2][0]:
-            parser.error(f"--normalize requires COL=VAL (e.g., impl=std_mutex): {args.normalize}")
+        if cond is None or cond[1] != "=" or len(cond[2]) != 1:
+            parser.error(
+                "--normalize requires COL=VAL (e.g., impl=std_mutex, or max_retry= for empty "
+                f"values): {args.normalize}"
+            )
         if args.along is not None:
             parser.error("--normalize cannot be used with --along")
         if args.kind == "box":
@@ -2540,9 +2545,10 @@ def output_figure(
         y = parse_metric_spec(args.y, args.x, args.kind, op_as_key, profile)
         keys = [args.x, *series] + ([PERCENTILE] if args.kind == "box" else [])
         filtered = filter_data(df, y, keys, args)
-        data = aggregate(filtered, keys, args.agg)
+        data = aggregate(filtered, keys, args.agg, dropna=args.normalize is None)
         if args.normalize is not None:
-            data = normalize(data, args.normalize, keys)
+            # results with empty keys can be baselines, but have no positions to be drawn
+            data = normalize(data, args.normalize, keys).dropna(subset=keys)
         if args.print_data:
             print(data.drop(columns="y").to_string(index=False))
         plot(data, args, y, labels, reference_lines(filtered, args))
