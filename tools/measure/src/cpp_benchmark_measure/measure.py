@@ -35,6 +35,9 @@ Examples:
 
   # vary only some of parameters with defaults
   %(prog)s ./build/bench config.yaml -o results.csv --vary skew num_thread
+
+  # override values in the config file (e.g., a trial run with a small input)
+  %(prog)s ./build/bench config.yaml -o trial.csv --set repeat=1 size=1e6 duration=1
 """
 
 from __future__ import annotations
@@ -545,8 +548,67 @@ def pop_competitors(
     return {k: v for k, v in spec.items() if k != key}, restricted
 
 
-def load_config(path: Path, profile: Profile) -> Config:
-    """Load and validate a config file."""
+def parse_override(text: str) -> tuple[str, Any]:
+    """Parse `NAME=VALUE` of `--set`, whose value is in YAML (e.g., `[1, 2]` for a list)."""
+    name, sep, value = text.partition("=")
+    if not sep or not name:
+        raise argparse.ArgumentTypeError(f"NAME=VALUE is required: {text}")
+    try:
+        return name, yaml.safe_load(value) if value else ""
+    except yaml.YAMLError as e:
+        raise argparse.ArgumentTypeError(f"invalid YAML in {text}: {e}") from None
+
+
+def override_param(name: str, spec: Any, value: Any, competitors_key: str | None) -> Any:
+    """Return a spec of a parameter whose values are replaced by `--set`.
+
+    Values of a parameter with `path` are replaced, and those of the other parameters (e.g.,
+    templates) are selected by their names. Defaults and competitors measured while the
+    parameter is varied are dropped, so that the parameter is fixed to the given values.
+    """
+    if not isinstance(spec, dict):
+        return spec  # reported by `parse_param`
+    spec = {k: v for k, v in spec.items() if k not in ("default", competitors_key)}
+    if "path" in spec:
+        return {**spec, "values": value if isinstance(value, (list, dict)) else [value]}
+    key = "template" if "template" in spec else "values"
+    choices = spec.get(key)
+    if not isinstance(choices, dict):
+        return spec  # reported by `parse_param`
+    by_label = {format_value(k): k for k in choices}
+    values = value if isinstance(value, list) else [value]
+    labels = [format_value(v) for v in as_list(f"--set {name}", values)]
+    unknown = [label for label in labels if label not in by_label]
+    if unknown:
+        raise ConfigError(f"--set {name} must be some of {list(by_label)}: {unknown}")
+    return {**spec, key: {by_label[label]: choices[by_label[label]] for label in labels}}
+
+
+def apply_overrides(
+    raw: dict[Any, Any],
+    overrides: list[tuple[str, Any]],
+    competitors_key: str | None,
+) -> dict[Any, Any]:
+    """Return a config file with values replaced by `--set` (parameters before top-level keys)."""
+    raw = copy.deepcopy(raw)
+    params = raw.get("params")
+    for name, value in overrides:
+        if name == "params":
+            raise ConfigError("--set cannot replace params as a whole; give each parameter")
+        if isinstance(params, dict) and name in map(str, params):
+            key = next(k for k in params if str(k) == name)
+            params[key] = override_param(name, params[key], value, competitors_key)
+        else:
+            raw[name] = value  # e.g., `repeat`, competitors, and CLI options
+    return raw
+
+
+def load_config(
+    path: Path,
+    profile: Profile,
+    overrides: list[tuple[str, Any]] | None = None,
+) -> Config:
+    """Load and validate a config file with values replaced by `--set` (if any)."""
     raw = load_yaml(path)
     if not isinstance(raw, dict):
         raise ConfigError(f"{path} must be a mapping")
@@ -554,6 +616,8 @@ def load_config(path: Path, profile: Profile) -> Config:
 
     competitors: list[str] = []
     competitors_key = profile.competitors.key if profile.competitors else None
+    if overrides:
+        raw = apply_overrides(raw, overrides, competitors_key)
     if competitors_key:
         competitors = as_names(raw.get(competitors_key))
         if not competitors:
@@ -940,6 +1004,17 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
         help="vary only parameters or CLI options with defaults",
     )
     parser.add_argument(
+        "--set",
+        nargs="+",
+        action="extend",
+        type=parse_override,
+        default=[],
+        metavar="NAME=VALUE",
+        help="override values of parameters (fixing those with defaults), CLI options, or other "
+        "keys of the config file, where values are in YAML (e.g., repeat=1, size=1e6, and "
+        "'num_thread=[1, 2]'); values of parameters without paths are some of their names",
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="show combinations and generated input files without running benchmarks",
@@ -969,7 +1044,7 @@ def main(
         if not args.bench_bin.is_file():
             raise ConfigError(f"no benchmark binary: {args.bench_bin}")
         args.bench_bin = args.bench_bin.absolute()  # not searched in PATH
-        config = load_config(args.config, profile)
+        config = load_config(args.config, profile, args.set)
         validate_config(args.bench_bin, config)
         runs = build_runs(config, args.vary)
         header = csv_row(config.header())

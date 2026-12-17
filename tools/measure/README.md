@@ -55,11 +55,16 @@ cpp-benchmark-measure ./build/release/bench config.yaml --dry-run
 
 # vary only some of parameters with defaults (see below)
 cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv --vary skew num_thread
+
+# override values in the config file (e.g., a trial run with a small input)
+cpp-benchmark-measure ./build/release/bench config.yaml -o trial.csv \
+  --set repeat=1 size=1e6 duration=1 'num_thread=[1, 2]'
 ```
 
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
 - `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement. It also shows the number of runs for each parameter varied one at a time.
+- `--set NAME=VALUE` overrides a value in the config file without editing it, where `VALUE` is in YAML (e.g., `'num_thread=[1, 2]'` for a list and `retry=` for an empty string). `NAME` is a parameter in `params`, a CLI option, or another top-level key (e.g., `repeat`). Values of a parameter with `path` are replaced, and those of the other parameters (e.g., templates) are selected by their names (e.g., `workload=[a, c]`). Parameters and CLI options with `default` are fixed to the given values.
 - Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
 
 ## Config Files
