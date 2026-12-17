@@ -246,6 +246,26 @@ cpp-benchmark-plot results.csv -o rw_throughput \
   --where skew=1.0
 ```
 
+### Relative Values and Reference Lines
+
+`--normalize COL=VAL` divides values by those of a baseline with the same values of the other keys. The baseline is a value of `--series` (e.g., `impl=std_mutex` divides each series by `std_mutex` at the same x value for speedups) or `-x` (e.g., `thread=1` divides each x value by the result with one thread in the same series for scalability). Values and error bars are divided after aggregation (`--agg`), so the baseline itself is drawn at 1. It does not support `--along` and box plots.
+
+`--vline` and `--hline` draw dashed reference lines at values in the units of the axes (e.g., `--hline 1` for relative values) or at `$COL`, a value of a column among results to plot (e.g., `$cpus` recorded by [cpp-benchmark-measure](../measure)), which must be unique among them. Units of metrics are chosen automatically, so fix them to give values of metrics (e.g., `--hline 10 --yunit Mops/s`). On x-axes at regular intervals, a value between x values is placed between them in proportion (e.g., 24 at the middle of 16 and 32).
+
+```bash
+# speedups over std_mutex with lines at 1x and the number of CPUs
+cpp-benchmark-plot results.csv -o speedup \
+  -y throughput -x thread --logx \
+  --normalize impl=std_mutex --hline 1 --vline '$cpus' \
+  --where skew=1.0
+
+# scalability (i.e., throughput relative to that with one thread)
+cpp-benchmark-plot results.csv -o scalability \
+  -y throughput -x thread --logx \
+  --normalize thread=1 \
+  --where skew=1.0
+```
+
 ### Sharing Legends among Figures
 
 Output figures without legends and a legend in one row separately, and then arrange them in a paper or slides. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
@@ -336,6 +356,7 @@ axis:
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
 - SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
 - Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--yunit` (and `--xunit` for metrics on the x-axis with `--along`).
+- Bars exceeding `--ymax` are clipped with their values written at the top of the axes, so that a much faster implementation does not squash the others.
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
 - Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
