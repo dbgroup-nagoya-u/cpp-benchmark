@@ -754,9 +754,15 @@ def is_number(
 def format_value(
     value: Any,
 ) -> str:
-    """Format a value for tick labels and legends (empty for missing values)."""
+    """Format a value for tick labels and legends (empty for missing values).
+
+    Booleans are lowercase as in CSV files output by cpp-benchmark-measure (e.g., `false` for
+    `where: {prod_cons: false}` in config files).
+    """
     if value is None or (isinstance(value, (float, np.floating)) and np.isnan(value)):
         return ""
+    if isinstance(value, (bool, np.bool_)):
+        return str(value).lower()
     if isinstance(value, (int, float, np.integer, np.floating)):
         value = float(value)
         if value.is_integer():
