@@ -137,7 +137,7 @@ Conditions have the following operators, and rows must satisfy all the condition
 
 Values of conditions can also be the following, which do not depend on machines or results:
 
-- `$COL` refers to the value of another column `COL` in each row (e.g., `'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure), and `'thread<=$cpus'` for those without oversubscription).
+- `$COL` refers to the value of another column `COL` in each row (e.g., `'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure), and `'thread<=$cpus'` for those without oversubscription). `$COL*N/M` multiplies the value by a positive integer `N` and then divides it by a positive integer `M` rounding down, and either of them can be omitted (e.g., `'thread=$cpus/2'` for results with a half of CPUs and `'thread=$cpus*7/8'`, which match values of `{divide_cpus: 8}` of cpp-benchmark-measure in the same rounding).
 - `max()` and `min()` are the maximum and minimum values of a numeric column among rows satisfying the other conditions (e.g., `'thread=max()'`), which are applied after the other conditions.
 - An empty value matches empty cells, such as those of options omitted in some runs (e.g., `retry=` and `retry!=`, or `retry: ""` in config files). A column is numeric if its values other than empty cells are numbers.
 

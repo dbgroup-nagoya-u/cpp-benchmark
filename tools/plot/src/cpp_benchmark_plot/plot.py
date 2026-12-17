@@ -132,6 +132,13 @@ IGNORED_COLUMNS = ["datetime"]
 # a prefix of condition values referring to other columns (e.g., `thread=$cpus`)
 COLUMN_REFERENCE = "$"
 
+# a condition value referring to another column, optionally multiplied and then divided by
+# positive integers and rounded down (e.g., `thread=$cpus*7/8` as `{divide_cpus: n}` of
+# cpp-benchmark-measure)
+REFERENCE_PATTERN = re.compile(
+    r"\$(?P<col>[^*/]+?)\s*(?:\*\s*(?P<factor>[1-9][0-9]*)\s*)?(?:/\s*(?P<divisor>[1-9][0-9]*))?"
+)
+
 # condition values selecting extreme values of columns among rows satisfying the other conditions
 EXTREMES = {"max()": "max", "min()": "min"}
 
@@ -1015,13 +1022,24 @@ def condition_target(
             raise ValueError(f"'{col}' is not numeric for {value}: {cond}")
         return getattr(df[col], EXTREMES[value])()
     if value.startswith(COLUMN_REFERENCE):
-        other = value[len(COLUMN_REFERENCE) :]
+        match = REFERENCE_PATTERN.fullmatch(value)
+        if not match:
+            raise ValueError(
+                f"invalid reference in {cond}: {value} ($COL or $COL*N/M with positive integers)"
+            )
+        other = match["col"]
         if other not in df.columns:
             raise ValueError(f"unknown column in {cond}: {other} (columns: {list(df.columns)})")
+        scaled = match["factor"] or match["divisor"]
         if numeric and pd.api.types.is_numeric_dtype(df[other]):
+            if scaled:
+                factor, divisor = int(match["factor"] or 1), int(match["divisor"] or 1)
+                return (df[other] * factor // divisor).to_numpy()
             return df[other].to_numpy()
         if numeric:
             raise ValueError(f"'{col}' is numeric, but '{other}' is not: {cond}")
+        if scaled:
+            raise ValueError(f"'{col}' is not numeric for a scaled value: {cond}")
         return df[other].map(format_value).to_numpy()
     if numeric:
         if not is_number(value):
@@ -1073,7 +1091,9 @@ def apply_conditions(
 
     A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
     or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
-    `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`), or
+    `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`),
+    `$COL*N/M` (or `$COL*N` and `$COL/M`), which multiplies it by `N` and then divides it by
+    `M` rounding down (e.g., `thread=$cpus*7/8`), or
     `max()`/`min()`, which is the maximum/minimum value of the column. An empty value matches
     empty cells (e.g., `retry=` for options omitted in some runs). Conditions with
     `max()`/`min()` are applied after the others, so that the extremes are those among rows
@@ -2214,8 +2234,9 @@ def build_parser(
         metavar="COL=VAL[,VAL...]",
         help="conditions: COL=VAL[,VAL...] (any of the values), COL!=VAL[,VAL...] (none of them), "
         "or comparisons of numeric columns (COL<VAL, COL<=VAL, COL>VAL, and COL>=VAL), whose "
-        "values may be $COL (the value of another column) or max()/min() (the maximum/minimum "
-        "value among rows satisfying the other conditions)",
+        "values may be $COL (the value of another column), $COL*N/M (the value multiplied by N "
+        "and divided by M rounding down), or max()/min() (the maximum/minimum value among rows "
+        "satisfying the other conditions)",
     )
     parser.add_argument(
         "--columns",
