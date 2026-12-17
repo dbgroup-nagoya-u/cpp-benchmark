@@ -266,6 +266,16 @@ cpp-benchmark-plot results.csv -o scalability \
   --where skew=1.0
 ```
 
+`--series-hline COL=VAL` draws results with a value of `-x` as a horizontal line of each series in its color and line style (without markers) instead of points on the x-axis (e.g., `max_retry=` draws results without the option as baselines of those with each `max_retry`). Each series with other results requires one baseline, and series only with baselines are not drawn. It supports only line plots and conflicts with `--normalize`.
+
+```bash
+# throughput over the maximum retries with lines of results without the option
+cpp-benchmark-plot results.csv -o fallback \
+  -y throughput -x max_retry --categorical-x \
+  --series-hline max_retry= \
+  --where impl=opt_backoff_lock,omcs_lock
+```
+
 ### Sharing Legends among Figures
 
 Output figures without legends and a legend in one row separately, and then arrange them in a paper or slides. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
