@@ -214,7 +214,7 @@ cpp-benchmark-plot results.csv -o throughput_time_op \
   --where impl=b-tree thread=8 skew=1.0
 ```
 
-- Timelines support only line plots, and markers are thinned out so that each line has at most `--max-xticks` markers.
+- Timelines support only line plots, and markers are thinned out so that each line has at most 12 markers (`MAX_TIMELINE_MARKERS`).
 - Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
 - The x-axis starts at zero, and CSV files must not have a column named `time`.
 - `--trim-tail` removes intervals that end after the first worker finished (given by `FirstWorkerEnd` rows), because the remaining workers run with lower contention and their throughput may rise. The time is matched by columns in `--columns` (e.g., `impl` and `thread`), and the earliest one is used for repeated results.
@@ -344,7 +344,12 @@ axis:
   thread: Number of threads
   x: Read throughput  # the x-axis label of a metric with `--along` (without units)
   y: Throughput  # the y-axis label without units
+abbreviations:  # words replaced in axis labels longer than the axes
+  latency: lat.
+  throughput: thr.
 ```
+
+Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). A warning is output if a label is still longer than the axes.
 
 ## Figure Styles
 
@@ -355,6 +360,7 @@ axis:
 - SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Units of y-axis labels are put on new lines to fit them into short axes; shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
 - SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
+- Ticks are put at all x values (or percentiles), and those of numbers are thinned out if their labels overlap: the labels remain every two or more values (e.g., `0, 0.5, 1` among skew parameters in steps of 0.25, `5, 10, 15` for timelines in steps of 0.1 seconds, and `1, 4, 16` for the number of threads on a log2-scale x-axis), and the others become unlabeled minor ticks. A note is output to the standard error, and `--xtick-stride` fixes the stride to keep ticks consistent among figures. Labels of other values (e.g., names of implementations) are not thinned out, and a warning is output if they overlap.
 - Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--yunit` (and `--xunit` for metrics on the x-axis with `--along`).
 - Bars exceeding `--ymax` are clipped with their values written at the top of the axes, so that a much faster implementation does not squash the others.
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.

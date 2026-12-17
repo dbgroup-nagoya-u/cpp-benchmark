@@ -65,7 +65,7 @@ import os
 import re
 import string
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -89,7 +89,6 @@ from matplotlib.ticker import (  # noqa: E402
     FixedLocator,
     FuncFormatter,
     NullFormatter,
-    NullLocator,
 )
 
 ################################################################################
@@ -203,6 +202,17 @@ ANNOTATION_MARGIN = 0.08
 
 # the width of error bars relative to `lines.linewidth`
 ERRORBAR_WIDTH_RATIO = 0.6
+
+# the minimum gap between tick labels of the x-axis (relative to the font size of ticks), below
+# which ticks are thinned out (see `thin_xticks`)
+XTICK_GAP_RATIO = 0.5
+
+# the maximum number of markers on each line of timelines (`-x time`), whose points are dense
+MAX_TIMELINE_MARKERS = 12
+
+# the maximum number of unlabeled minor ticks between labeled ones on the x-axis, above which
+# minor ticks are omitted (e.g., timelines)
+MAX_MINOR_XTICKS = 4
 
 # reference lines of `--vline` and `--hline` (the width is relative to `lines.linewidth`), which
 # are drawn over bars and under lines (`zorder` of bars and lines is 1 and 2, respectively)
@@ -1506,14 +1516,261 @@ def fill_log_ticks(
     axis.set_major_formatter(FuncFormatter(label))
 
 
+@dataclass
+class XTicks:
+    """Ticks at x values with their labels, some of which may be thinned out.
+
+    `values` has numeric x values in ascending order, or None if the labels are not numbers
+    (e.g., names of implementations), which cannot be thinned out without losing what the
+    other labels mean.
+    """
+
+    positions: list[float]
+    texts: list[str]
+    values: list[float] | None
+
+    def apply(
+        self,
+        ax: Any,
+        kept: list[int],
+    ) -> None:
+        """Put labeled ticks at kept positions and unlabeled minor ticks at the others.
+
+        Minor ticks are omitted if they are too dense (e.g., timelines).
+        """
+        ax.set_xticks([self.positions[i] for i in kept], [self.texts[i] for i in kept])
+        dense = len(self.positions) > len(kept) * (MAX_MINOR_XTICKS + 1)
+        others = [] if dense else [p for i, p in enumerate(self.positions) if i not in kept]
+        ax.set_xticks(others, minor=True)
+
+    def step(self) -> float | None:
+        """Return the interval of evenly spaced x values, or None if they are not."""
+        if self.values is None or len(self.values) < 2:
+            return None
+        diffs = [b - a for a, b in itertools.pairwise(self.values)]
+        return diffs[0] if np.allclose(diffs, diffs[0], rtol=1e-6, atol=0) else None
+
+    def strides(
+        self,
+        start: int,
+    ) -> list[int]:
+        """Return candidates of strides from `start`.
+
+        Strides of evenly spaced x values are limited to those giving round intervals (i.e.,
+        1, 2, 2.5, or 5 times a power of ten) if any (e.g., 0.5 for skew parameters in steps of
+        0.25 and 5 for timelines in steps of 0.1).
+        """
+        candidates = list(range(start, len(self.positions)))
+        step = self.step()
+        if step is None:
+            return candidates
+        nice = [k for k in candidates if is_nice(k * step)]
+        return nice or candidates
+
+    def every(
+        self,
+        stride: int,
+    ) -> list[int]:
+        """Return indices of every `stride`-th tick, preferring round values.
+
+        Evenly spaced x values keep multiples of the interval of labels if any (e.g., 0, 0.5, 1
+        rather than 0.25, 0.75). Otherwise, more ticks are preferred and then shorter labels
+        (e.g., 1, 4, 16, 64 rather than 2, 8, 32).
+        """
+        candidates = [list(range(o, len(self.positions), stride)) for o in range(stride)]
+        step = self.step()
+        if step is not None and self.values is not None:
+            interval = stride * step
+            for kept in candidates:
+                ratio = self.values[kept[0]] / interval
+                if math.isclose(ratio, round(ratio), abs_tol=1e-6):
+                    return kept
+        return min(
+            candidates,
+            key=lambda kept: (-len(kept), sum(len(self.texts[i]) for i in kept) / len(kept)),
+        )
+
+
+def is_nice(
+    value: float,
+) -> bool:
+    """Return True if a positive value is 1, 2, 2.5, or 5 times a power of ten."""
+    mantissa = value / 10 ** math.floor(math.log10(value) + 1e-9)
+    return any(math.isclose(mantissa, m, rel_tol=1e-6) for m in (1, 2, 2.5, 5))
+
+
+def xtick_boxes(
+    fig: Any,
+    ax: Any,
+    draw: bool = True,
+) -> list[Any]:
+    """Return bounding boxes of labels of major ticks on the x-axis from left to right.
+
+    `draw` lays out the figure before measuring, which is unnecessary if no changes are made
+    after the last layout.
+    """
+    if draw:
+        fig.draw_without_rendering()
+    renderer = fig.canvas.get_renderer()
+    return sorted(
+        (label.get_window_extent(renderer) for label in ax.get_xticklabels() if label.get_text()),
+        key=lambda box: box.x0,
+    )
+
+
+def xtick_gap(
+    fig: Any,
+) -> float:
+    """Return the minimum gap between labels of x ticks in pixels."""
+    return XTICK_GAP_RATIO * plt.rcParams["xtick.labelsize"] * fig.dpi / 72
+
+
+def overlapping(
+    boxes: list[Any],
+    gap: float,
+) -> bool:
+    """Return True if adjacent boxes overlap or are closer than a gap."""
+    return any(b.x0 - a.x1 < gap for a, b in itertools.pairwise(boxes))
+
+
+def thin_xticks(
+    fig: Any,
+    ax: Any,
+    xticks: XTicks,
+    args: argparse.Namespace,
+    laid_out: bool,
+) -> None:
+    """Thin out ticks of the x-axis by `--xtick-stride` or until their labels do not overlap.
+
+    `laid_out` means that the figure is laid out after the last change.
+    """
+    count, gap = len(xticks.positions), xtick_gap(fig)
+    if args.xtick_stride is not None:
+        xticks.apply(ax, xticks.every(args.xtick_stride))
+        if overlapping(xtick_boxes(fig, ax), gap):
+            print(f"WARNING: labels of x ticks overlap in {args.output}", file=sys.stderr)
+        return
+    boxes = xtick_boxes(fig, ax, draw=not laid_out)
+    if not overlapping(boxes, gap):
+        return
+    if xticks.values is None:
+        print(
+            f"WARNING: labels of x ticks overlap in {args.output}; shorten them by --labels or "
+            "enlarge --width",
+            file=sys.stderr,
+        )
+        return
+    # start from a stride estimated by typical widths and intervals of labels (e.g., timelines)
+    widths = sorted(b.width + gap for b in boxes)
+    intervals = sorted(b.x0 - a.x0 for a, b in itertools.pairwise(boxes))
+    start = max(2, math.floor(widths[len(widths) // 2] / max(intervals[len(intervals) // 2], 1)))
+    for stride in xticks.strides(start):
+        xticks.apply(ax, xticks.every(stride))
+        if not overlapping(xtick_boxes(fig, ax), gap):
+            print(
+                f"NOTE: x ticks are labeled every {stride} values in {args.output} (fix it by "
+                "--xtick-stride)",
+                file=sys.stderr,
+            )
+            return
+    xticks.apply(ax, xticks.every(count))  # only the first tick
+
+
+def abbreviate(
+    text: str,
+    abbreviations: dict[str, str],
+) -> str:
+    """Replace words with their abbreviations, capitalizing them as the words.
+
+    Words are matched case-insensitively (e.g., `latency: lat.` turns `P99 read latency` into
+    `P99 read lat.` and `Latency` into `Lat.`).
+    """
+    for word, short in abbreviations.items():
+
+        def replace(
+            m: re.Match[str],
+            short: str = str(short),
+        ) -> str:
+            return short[:1].upper() + short[1:] if m.group(0)[:1].isupper() else short
+
+        text = re.sub(rf"\b{re.escape(str(word))}\b", replace, text, flags=re.IGNORECASE)
+    return text
+
+
+def overflowing_label(
+    fig: Any,
+    ax: Any,
+    label: Any,
+    vertical: bool,
+) -> bool:
+    """Return True if an axis label is longer than the axes in the last layout."""
+    renderer = fig.canvas.get_renderer()
+    box, axes = label.get_window_extent(renderer), ax.get_window_extent(renderer)
+    return box.height > axes.height if vertical else box.width > axes.width
+
+
+def fit_labels(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+    abbreviations: dict[str, str],
+) -> bool:
+    """Abbreviate axis labels by `--abbreviate` or if they are longer than the axes.
+
+    Return True if the figure is laid out after the last change.
+    """
+    axis_labels = [("x", ax.xaxis.label, False), ("y", ax.yaxis.label, True)]
+    if args.abbreviate:
+        for _, label, _ in axis_labels:
+            label.set_text(abbreviate(label.get_text(), abbreviations))
+        return False
+    fig.draw_without_rendering()  # lay out the figure to measure labels
+    overflowing = [a for a in axis_labels if overflowing_label(fig, ax, a[1], a[2])]
+    changed = False
+    for name, label, _ in overflowing:
+        short = abbreviate(label.get_text(), abbreviations)
+        if short != label.get_text():
+            label.set_text(short)
+            changed = True
+            print(
+                f"NOTE: the {name}-axis label is abbreviated in {args.output} (fix it by "
+                "--abbreviate)",
+                file=sys.stderr,
+            )
+    if changed:
+        fig.draw_without_rendering()
+    for name, label, vertical in overflowing:
+        if overflowing_label(fig, ax, label, vertical):
+            print(
+                f"WARNING: the {name}-axis label is longer than the axes in {args.output}; "
+                "shorten it by --labels (e.g., abbreviations) or enlarge the figure",
+                file=sys.stderr,
+            )
+    return True
+
+
+def fit_figure(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+    labels: dict[str, dict[Any, str]],
+    xticks: XTicks | None,
+) -> None:
+    """Fit axis labels and ticks of the x-axis into the axes (`xticks` is None for metrics)."""
+    laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
+    if xticks is not None:
+        thin_xticks(fig, ax, xticks, args, laid_out)
+
+
 def save_figure(
     fig: Any,
     ax: Any,
     args: argparse.Namespace,
     series_count: int,
     proxies: list[Patch],
+    fit: Callable[[], None],
 ) -> None:
-    """Draw a legend and save a figure."""
+    """Draw a legend, fit ticks and labels into the axes by `fit`, and save a figure."""
     handles, texts = ax.get_legend_handles_labels()
     if proxies:
         handles, texts = proxies, [p.get_label() for p in proxies]
@@ -1535,6 +1792,8 @@ def save_figure(
                 fig.tight_layout(pad=0.1)
         else:
             ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1)
+    if not args.legend_only:
+        fit()  # after the legend, which may shrink the axes
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.output, bbox_inches=bbox)
@@ -1650,7 +1909,7 @@ def plot(
             style = line_style(k)
             if args.x == TIME:
                 # thin markers out on dense timelines (lines and markers show series)
-                style["markevery"] = max(1, math.ceil(len(x_values) / args.max_xticks))
+                style["markevery"] = max(1, math.ceil(len(x_values) / MAX_TIMELINE_MARKERS))
             ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
 
     # axes
@@ -1660,22 +1919,33 @@ def plot(
     else:
         logy = log_base(args.logy, 10)
     set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
+    # ticks at x values, which are thinned out if their labels overlap (see `fit_figure`)
     if nines:
         # P50, P90, P99, ... within the range of the given percentiles
         lo, hi = min(x_values) - 1e-9, max(x_values) + 1e-9
         ticks = [q for q in [0.5] + [1 - 10**-k for k in range(1, 7)] if lo <= q <= hi]
-        ax.set_xticks([-math.log10(1 - q) for q in ticks])
-        ax.set_xticklabels([format_percent(q) for q in ticks])
-    elif is_dist:
-        ax.set_xticks([position[v] for v in x_values])
-        ax.set_xticklabels([format_percent(v) for v in x_values])
-    elif not numeric_x or logx is not None or len(x_values) <= args.max_xticks:
-        ax.set_xticks([position[v] for v in x_values])
-        ax.set_xticklabels(
-            [display_name(v, series_labels) if x_styles else format_value(v) for v in x_values]
+        xticks = XTicks(
+            [-math.log10(1 - q) for q in ticks], [format_percent(q) for q in ticks], ticks
         )
-        if logx is not None:
-            ax.xaxis.set_minor_locator(NullLocator())  # x values have their own ticks
+    elif is_dist:
+        xticks = XTicks(
+            [position[v] for v in x_values],
+            [format_percent(v) for v in x_values],
+            [float(v) for v in x_values],
+        )
+    elif x_styles is None and pd.api.types.is_numeric_dtype(data[args.x]):
+        xticks = XTicks(
+            [position[v] for v in x_values],
+            [format_value(v) for v in x_values],
+            [float(v) for v in x_values],
+        )
+    else:
+        xticks = XTicks(
+            [position[v] for v in x_values],
+            [display_name(v, series_labels) if x_styles else format_value(v) for v in x_values],
+            None,
+        )
+    xticks.apply(ax, list(range(len(xticks.positions))))  # also replaces minor ticks of log axes
     if args.kind in ("bar", "box") and args.xmin is None and args.xmax is None:
         ax.set_xlim(-0.5, len(x_values) - 0.5)
     vlines, hlines = lines
@@ -1704,7 +1974,14 @@ def plot(
     else:
         ylabel = y_label(name, unit, args)
     ax.set_ylabel(args.ylabel or ylabel)
-    save_figure(fig, ax, args, len(series_values), proxies)
+    save_figure(
+        fig,
+        ax,
+        args,
+        len(series_values),
+        proxies,
+        lambda: fit_figure(fig, ax, args, labels, xticks),
+    )
 
 
 def plot_parametric(
@@ -1776,7 +2053,9 @@ def plot_parametric(
     axis_labels = labels.get("axis", {})
     ax.set_xlabel(args.xlabel or f"{axis_labels.get('x', x.label)} [{x_unit}]")
     ax.set_ylabel(args.ylabel or y_label(axis_labels.get("y", y.label), y_unit, args))
-    save_figure(fig, ax, args, len(series_values), [])
+    save_figure(
+        fig, ax, args, len(series_values), [], lambda: fit_figure(fig, ax, args, labels, None)
+    )
 
 
 ################################################################################
@@ -1976,12 +2255,22 @@ def build_parser(
         help="output only a legend (in one row by default) to share it among figures",
     )
     parser.add_argument(
-        "--max-xticks", type=int, default=12, help="put ticks at all x values up to this number"
+        "--xtick-stride",
+        type=int,
+        metavar="K",
+        help="label x ticks every K values (default: thinned out only if their labels overlap)",
+    )
+    parser.add_argument(
+        "--abbreviate",
+        action="store_true",
+        help="always abbreviate axis labels by abbreviations in --labels (default: only if they "
+        "are longer than the axes)",
     )
     parser.add_argument(
         "--labels",
         type=Path,
-        help="a YAML file of display names: {series: {VALUE: NAME}, axis: {COLUMN|x|y: NAME}}",
+        help="a YAML file of display names: {series: {VALUE: NAME}, axis: {COLUMN|x|y: NAME}, "
+        "abbreviations: {WORD: ABBREVIATION}}",
     )
     parser.add_argument("--print-data", action="store_true", help="print aggregated data to stdout")
     return parser
@@ -2018,6 +2307,11 @@ def parse_args(
         args.legend = DEFAULT_LEGENDS[args.format]
     if args.font_size is not None and args.font_size <= 0:
         parser.error("--font-size must be positive")
+    if args.xtick_stride is not None:
+        if args.xtick_stride < 1:
+            parser.error("--xtick-stride must be positive")
+        if args.along is not None:
+            parser.error("--xtick-stride cannot be used with --along")
     if args.series.lower() == "none":
         args.series = None
     if args.x == PERCENTILE and not any(
