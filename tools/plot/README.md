@@ -160,7 +160,7 @@ cpp-benchmark-plot results.csv -o throughput_skew \
   --where thread=8
 ```
 
-Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis (give a base to change it, e.g., `--logx 10`). `--logx` supports only line plots with numeric x values. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`).
+Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis (give a base to change it, e.g., `--logx 10`). `--logx` supports only line plots with numeric x values. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`). Bar and box plots always place x values at regular intervals, regardless of `--categorical-x`.
 
 ### Latency
 
@@ -176,11 +176,11 @@ cpp-benchmark-plot results.csv -o latency_dist \
   --where thread=8 skew=1.0
 ```
 
-Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles, so that the scale cannot place P100 (i.e., `1.0`, the maximum); exclude it by `--where percentile<1`. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
+Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles, so that the scale cannot place P100 (i.e., `1.0`, the maximum); exclude it by `--where percentile<1`. Values of `percentile` are quantiles in [0, 1] as in `-y latency:OP:QUANTILE` and `--box-quantiles`, though ticks show them in percent. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
 
 #### Box Plots
 
-Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`). They do not support `--error-bar`.
+Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`, which is ignored by the other plot types so that config files can give it to all figures). They do not support `--error-bar`.
 
 ```bash
 # box plots of update latency
@@ -334,7 +334,7 @@ axis:
 - The height is `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width, or `--height`. The default size of SVG figures is thus 10.5 cm x 6 cm.
 - SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Units of y-axis labels are put on new lines to fit them into short axes; shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
-- SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
+- SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
 - Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--yunit` (and `--xunit` for metrics on the x-axis with `--along`).
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
