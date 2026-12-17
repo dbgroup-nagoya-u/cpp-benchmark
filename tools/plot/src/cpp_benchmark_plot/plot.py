@@ -251,6 +251,7 @@ PAPER_STYLE = {
     "mathtext.rm": "serif",
     "mathtext.it": "serif:italic",
     "mathtext.bf": "serif:bold",
+    "mathtext.cal": "serif",  # unused, but loaded (the default "cursive" may be missing)
     "mathtext.fallback": "stix",
     "font.size": 8,
     "axes.labelsize": 8,
@@ -285,6 +286,7 @@ SLIDE_STYLE = {
     "mathtext.rm": "sans",
     "mathtext.it": "sans:italic",
     "mathtext.bf": "sans:bold",
+    "mathtext.cal": "sans",  # unused, but loaded (the default "cursive" may be missing)
     "mathtext.fallback": "stixsans",
     "font.size": 16,
     "axes.labelsize": 16,
