@@ -249,20 +249,22 @@ def generate_values(name: str, spec: dict[Any, Any]) -> list[Any]:
     - `{max_cpus: true}` gives the number of available logical CPUs.
     - `{divide_cpus: n}` divides the number of available logical CPUs into `n` equal parts,
       rounding them down, and replaces zero with one (e.g., `[1, 2, 4, ..., 16]` for `n = 8`
-      and 16 CPUs). Duplicate values are removed.
+      and 16 CPUs). `min: m` replaces values less than `m` with `m` instead (e.g., `[2, 4,
+      ..., 16]` for `m = 2`). Duplicate values are removed.
     """
     if "start" in spec:
         return generate_range(name, spec)
     if spec == {"max_cpus": True}:
         return [available_cpus()]
-    if set(spec) != {"divide_cpus"}:
+    if "divide_cpus" not in spec or not set(spec) <= {"divide_cpus", "min"}:
         raise ConfigError(
             f"{name} must be a value, a list, `{{start: .., stop: .., step: ..}}`, "
-            "`{max_cpus: true}`, or `{divide_cpus: <parts>}`"
+            "`{max_cpus: true}`, or `{divide_cpus: <parts>}` (optionally with `min: <value>`)"
         )
     parts = as_positive_int(f"{name}.divide_cpus", spec["divide_cpus"])
+    lower = as_positive_int(f"{name}.min", spec.get("min", 1))
     cpus = available_cpus()
-    return list(dict.fromkeys(max(1, cpus * i // parts) for i in range(parts + 1)))
+    return list(dict.fromkeys(max(lower, cpus * i // parts) for i in range(parts + 1)))
 
 
 ################################################################################

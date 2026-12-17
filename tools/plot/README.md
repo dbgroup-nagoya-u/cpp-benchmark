@@ -248,7 +248,7 @@ cpp-benchmark-plot results.csv -o rw_throughput \
 
 ### Relative Values and Reference Lines
 
-`--normalize COL=VAL` divides values by those of a baseline with the same values of the other keys. The baseline is a value of `--series` (e.g., `impl=std_mutex` divides each series by `std_mutex` at the same x value for speedups) or `-x` (e.g., `thread=1` divides each x value by the result with one thread in the same series for scalability). Values and error bars are divided after aggregation (`--agg`), so the baseline itself is drawn at 1. It does not support `--along` and box plots.
+`--normalize COL=VAL` divides values by those of a baseline with the same values of the other keys. The baseline is a value of `--series` (e.g., `impl=std_mutex` divides each series by `std_mutex` at the same x value for speedups) or `-x` (e.g., `thread=1` divides each x value by the result with one thread in the same series for scalability). Values and error bars are divided after aggregation (`--agg`), so the baseline itself is drawn at 1. An empty value selects results with empty cells as the baseline (e.g., `max_retry=` divides results by those without the option), which are not drawn because empty values have no positions on the axis. It does not support `--along` and box plots.
 
 `--vline` and `--hline` draw dashed reference lines at values in the units of the axes (e.g., `--hline 1` for relative values) or at `$COL`, a value of a column among results to plot (e.g., `$cpus` recorded by [cpp-benchmark-measure](../measure)), which must be unique among them. Units of metrics are chosen automatically, so fix them to give values of metrics (e.g., `--hline 10 --yunit Mops/s`). On x-axes at regular intervals, a value between x values is placed between them in proportion (e.g., 24 at the middle of 16 and 32).
 
@@ -336,7 +336,7 @@ cpp-benchmark-plot --config figures.yaml --format svg
 - `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`). A number gives a value of the option, such as a base of a log-scale axis (e.g., `logx: 2` for `--logx 2`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
-- Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.
+- Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions. Placeholders in `xlabel` and `ylabel` are also replaced (e.g., `ylabel: "{op} throughput"`), which does not affect the conditions.
 - All figures are output again for each run. Failed figures are reported at the end without stopping the others.
 
 ## Display Names
