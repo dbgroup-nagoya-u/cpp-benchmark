@@ -971,7 +971,9 @@ def trim_timeline(
         )
     cutoff = "_cutoff"
     if keys:
-        ends = ends.groupby(keys, sort=False)["value"].min().rename(cutoff).reset_index()
+        # keep empty values as keys (e.g., options omitted by an empty string)
+        ends = ends.groupby(keys, sort=False, dropna=False)["value"].min()
+        ends = ends.rename(cutoff).reset_index()
         merged = timeline.merge(ends, on=keys, how="left")
     else:
         merged = timeline.assign(**{cutoff: ends["value"].min()})
