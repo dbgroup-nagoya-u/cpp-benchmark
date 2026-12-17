@@ -302,6 +302,7 @@ This benchmarker is designed to compare the relative performance of operations w
 
 ## Acknowledgments
 
-This work is based on results obtained from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO). In addition, this work was supported partly by KAKENHI (16H01722 and 20K19804).
+<!-- cSpell:disable -->
+This work is based on results from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO), and it was supported partially by KAKENHI (JP16H01722, JP20K19804, JP22H03594, and JP25K21206).
 
-We used Claude, a generative AI model developed by Anthropic, to assist with development tasks such as debugging.
+We used Claude, an AI model developed by Anthropic, to assist with development tasks such as debugging.
