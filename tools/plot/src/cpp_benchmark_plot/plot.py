@@ -163,9 +163,10 @@ DEFAULT_ASPECTS = {"svg": 6 / 10.5, "pdf": 0.5}  # 10.5 cm x 6 cm for SVG
 # default legend locations for each output format (slides share a legend output separately)
 DEFAULT_LEGENDS = {"svg": "none", "pdf": "top"}
 
-# output formats that put units of y-axis labels on new lines to fit them into short axes
-# (slides have large fonts in fixed figure sizes)
-UNIT_ON_NEW_LINE = {"svg"}
+# output formats that wrap labels longer than the axes without notes (slides have large fonts in
+# fixed figure sizes, so labels are often wrapped)
+QUIET_WRAPPING = {"svg"}
+
 
 # default axis labels of columns common to benchmarks (a profile, a label file, and CLI
 # options override them)
@@ -1343,9 +1344,8 @@ def y_label(
     unit: str,
     args: argparse.Namespace,
 ) -> str:
-    """Return a y-axis label of a metric with its unit (on a new line for some formats)."""
-    sep = "\n" if args.format in UNIT_ON_NEW_LINE else " "
-    return f"{name}{sep}[{unit}]"
+    """Return a y-axis label of a metric with its unit (wrapped later if it is too long)."""
+    return f"{name} [{unit}]"
 
 
 def relative_label(
@@ -1360,8 +1360,7 @@ def relative_label(
         base = display_name(values[0], series_labels)
     else:
         base = f"{axis_labels.get(col, col)} = {values[0] or 'none'}"
-    sep = "\n" if args.format in UNIT_ON_NEW_LINE else " "
-    return f"{name}{sep}(vs. {base})"
+    return f"{name} (vs. {base})"
 
 
 def errorbar_width() -> float:
@@ -1823,11 +1822,12 @@ def fit_labels(
     for name, label, vertical in overflowing:
         if rewrap_label(fig, label, vertical):
             laid_out = False
-            print(
-                f"NOTE: the {name}-axis label is wrapped in {args.output} (fix it by "
-                f"--{name}label)",
-                file=sys.stderr,
-            )
+            if args.format not in QUIET_WRAPPING:
+                print(
+                    f"NOTE: the {name}-axis label is wrapped in {args.output} (fix it by "
+                    f"--{name}label)",
+                    file=sys.stderr,
+                )
         if overflowing_label(fig, ax, label, vertical):
             print(
                 f"WARNING: the {name}-axis label is longer than the axes in {args.output}; "
