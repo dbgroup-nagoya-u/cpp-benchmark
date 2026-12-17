@@ -1697,6 +1697,16 @@ def abbreviate(
     return text
 
 
+def label_length(
+    fig: Any,
+    label: Any,
+    vertical: bool,
+) -> float:
+    """Return the length of an axis label along its axis."""
+    box = label.get_window_extent(fig.canvas.get_renderer())
+    return box.height if vertical else box.width
+
+
 def overflowing_label(
     fig: Any,
     ax: Any,
@@ -1704,9 +1714,51 @@ def overflowing_label(
     vertical: bool,
 ) -> bool:
     """Return True if an axis label is longer than the axes in the last layout."""
-    renderer = fig.canvas.get_renderer()
-    box, axes = label.get_window_extent(renderer), ax.get_window_extent(renderer)
-    return box.height > axes.height if vertical else box.width > axes.width
+    axes = ax.get_window_extent(fig.canvas.get_renderer())
+    return label_length(fig, label, vertical) > (axes.height if vertical else axes.width)
+
+
+def label_breaks(
+    text: str,
+) -> list[int]:
+    """Return positions of spaces in a label where it can be wrapped.
+
+    Spaces in brackets and parentheses are excluded to keep units and baselines (e.g., `[µs]` and
+    `(vs. B-tree)`) on one line.
+    """
+    depth, breaks = 0, []
+    for pos, char in enumerate(text):
+        if char in "[(":
+            depth += 1
+        elif char in "])":
+            depth = max(depth - 1, 0)
+        elif char.isspace() and depth == 0:
+            breaks.append(pos)
+    return breaks
+
+
+def rewrap_label(
+    fig: Any,
+    label: Any,
+    vertical: bool,
+) -> bool:
+    """Wrap a label onto two lines at the break making it the shortest.
+
+    Return True if the label is changed (e.g., `P99.99 update lat.` and `[µs]` on two lines turn
+    into `P99.99 update` and `lat. [µs]`).
+    """
+    text = label.get_text()
+    if text.count("\n") > 1:  # keep labels given on three or more lines
+        return False
+    flat = " ".join(text.split())
+    best, best_length = text, label_length(fig, label, vertical)
+    for pos in label_breaks(flat):
+        label.set_text(f"{flat[:pos]}\n{flat[pos + 1 :]}")
+        length = label_length(fig, label, vertical)
+        if length < best_length:
+            best, best_length = label.get_text(), length
+    label.set_text(best)
+    return best != text
 
 
 def fit_labels(
@@ -1715,38 +1767,52 @@ def fit_labels(
     args: argparse.Namespace,
     abbreviations: dict[str, str],
 ) -> bool:
-    """Abbreviate axis labels by `--abbreviate` or if they are longer than the axes.
+    """Abbreviate and wrap axis labels by `--abbreviate` or if they are longer than the axes.
 
-    Return True if the figure is laid out after the last change.
+    Labels are abbreviated first and then wrapped onto two lines at a space. Return True if the
+    figure is laid out after the last change.
     """
     axis_labels = [("x", ax.xaxis.label, False), ("y", ax.yaxis.label, True)]
     if args.abbreviate:
         for _, label, _ in axis_labels:
             label.set_text(abbreviate(label.get_text(), abbreviations))
-        return False
     fig.draw_without_rendering()  # lay out the figure to measure labels
     overflowing = [a for a in axis_labels if overflowing_label(fig, ax, a[1], a[2])]
-    changed = False
-    for name, label, _ in overflowing:
-        short = abbreviate(label.get_text(), abbreviations)
-        if short != label.get_text():
-            label.set_text(short)
-            changed = True
+    if not overflowing:
+        return True
+    if not args.abbreviate:
+        changed = False
+        for name, label, _ in overflowing:
+            short = abbreviate(label.get_text(), abbreviations)
+            if short != label.get_text():
+                label.set_text(short)
+                changed = True
+                print(
+                    f"NOTE: the {name}-axis label is abbreviated in {args.output} (fix it by "
+                    "--abbreviate)",
+                    file=sys.stderr,
+                )
+        if changed:
+            fig.draw_without_rendering()
+            overflowing = [a for a in overflowing if overflowing_label(fig, ax, a[1], a[2])]
+    # wrapping changes only the lengths of the labels and the other sides of the axes, so the
+    # labels are compared with the axes in the last layout
+    laid_out = True
+    for name, label, vertical in overflowing:
+        if rewrap_label(fig, label, vertical):
+            laid_out = False
             print(
-                f"NOTE: the {name}-axis label is abbreviated in {args.output} (fix it by "
-                "--abbreviate)",
+                f"NOTE: the {name}-axis label is wrapped in {args.output} (fix it by "
+                f"--{name}label)",
                 file=sys.stderr,
             )
-    if changed:
-        fig.draw_without_rendering()
-    for name, label, vertical in overflowing:
         if overflowing_label(fig, ax, label, vertical):
             print(
                 f"WARNING: the {name}-axis label is longer than the axes in {args.output}; "
                 "shorten it by --labels (e.g., abbreviations) or enlarge the figure",
                 file=sys.stderr,
             )
-    return True
+    return laid_out
 
 
 def fit_figure(

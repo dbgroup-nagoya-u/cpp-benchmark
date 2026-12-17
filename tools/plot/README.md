@@ -357,7 +357,7 @@ abbreviations:  # words replaced in axis labels longer than the axes
   throughput: thr.
 ```
 
-Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). A warning is output if a label is still longer than the axes.
+Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output (fix it by `--xlabel` or `--ylabel`). A warning is output if a label is still longer than the axes after that.
 
 ## Figure Styles
 
