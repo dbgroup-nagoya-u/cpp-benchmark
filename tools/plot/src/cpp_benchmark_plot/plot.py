@@ -105,6 +105,10 @@ DEFAULT_BASE = 0.0
 # a pseudo column for latency distribution (percentiles on the x-axis)
 PERCENTILE = "percentile"
 
+# conditions of percentiles drawn by `-x percentile` without conditions of them in `--where`
+# (i.e., P90, P95, P99, P99.9, and P99.99 of the default percentiles of cpp-benchmark)
+DEFAULT_PERCENTILE_CONDITIONS = [f"{PERCENTILE}>=0.9", f"{PERCENTILE}<1"]
+
 # a pseudo column for timelines (the end of each interval in seconds on the x-axis)
 TIME = "time"
 
@@ -2016,6 +2020,10 @@ def parse_args(
         parser.error("--font-size must be positive")
     if args.series.lower() == "none":
         args.series = None
+    if args.x == PERCENTILE and not any(
+        (cond := parse_condition(c)) is not None and cond[0] == PERCENTILE for c in args.where
+    ):
+        args.where = [*args.where, *DEFAULT_PERCENTILE_CONDITIONS]  # not modify the default
     if args.legend_only and args.series is None and args.kind == "line":
         parser.error("--legend-only requires --series for line plots")
     if args.trim_tail and args.x != TIME:
