@@ -34,7 +34,7 @@ Examples:
   %(prog)s ./build/bench config.yaml --dry-run
 
   # vary only some of parameters with defaults
-  %(prog)s ./build/bench config.yaml -o results.csv --vary skew,num_thread
+  %(prog)s ./build/bench config.yaml -o results.csv --vary skew num_thread
 """
 
 from __future__ import annotations
@@ -160,6 +160,19 @@ def as_list(name: str, values: Any) -> list[Any]:
     return values
 
 
+def as_positive_int(name: str, value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ConfigError(f"{name} must be a positive integer")
+    return value
+
+
+def as_names(value: Any) -> list[str]:
+    """Return names given as a name or a list of names (an empty list for none)."""
+    if not isinstance(value, list):
+        value = [value] if value else []
+    return [str(v) for v in value]
+
+
 def to_decimal(name: str, value: Any) -> Decimal:
     """Convert a number into a decimal without errors of binary floating-point numbers."""
     if isinstance(value, bool) or not isinstance(value, int | float | str):
@@ -211,9 +224,7 @@ def generate_range(name: str, spec: dict[Any, Any]) -> list[Any]:
             raise ConfigError(f"{name}.stop - {name}.start must be a multiple of {name}.step")
         integral = integral and isinstance(spec["step"], int)
     else:
-        parts = spec["divide"]
-        if not isinstance(parts, int) or isinstance(parts, bool) or parts < 1:
-            raise ConfigError(f"{name}.divide must be a positive integer")
+        parts = as_positive_int(f"{name}.divide", spec["divide"])
         step = (stop - start) / parts
         integral = integral and step == step.to_integral_value()
     return [from_decimal(start + step * i, integral) for i in range(int(parts) + 1)]
@@ -249,9 +260,7 @@ def generate_values(name: str, spec: dict[Any, Any]) -> list[Any]:
             f"{name} must be a value, a list, `{{start: .., stop: .., step: ..}}`, "
             "`{max_cpus: true}`, or `{divide_cpus: <parts>}`"
         )
-    parts = spec["divide_cpus"]
-    if not isinstance(parts, int) or isinstance(parts, bool) or parts < 1:
-        raise ConfigError(f"{name}.divide_cpus must be a positive integer")
+    parts = as_positive_int(f"{name}.divide_cpus", spec["divide_cpus"])
     cpus = available_cpus()
     return list(dict.fromkeys(max(1, cpus * i // parts) for i in range(parts + 1)))
 
@@ -467,14 +476,18 @@ class Config:
         of threads in plotting results. The order does not depend on config files, so that
         results of equivalent config files can be added to the same CSV file.
         """
-        names = [p.name for p in self.params] + [o.name for o in self.options if o.column]
-        names.append(CPUS_COLUMN)
+        names = [*value_columns(self.params, self.options), CPUS_COLUMN]
         if self.profile.competitors:
             names.append(self.profile.competitors.column)
         return sorted(names)
 
     def header(self) -> list[str]:
         return [DATETIME_COLUMN, *self.columns(), *CORE_COLUMNS]
+
+
+def value_columns(params: list[Param], options: list[Option]) -> list[str]:
+    """Return columns of parameters and CLI options in order of a config file."""
+    return [p.name for p in params] + [o.name for o in options if o.column]
 
 
 def parse_option(name: str, value: Any) -> list[Any]:
@@ -511,10 +524,7 @@ def pop_competitors(
         return spec, None
     if "default" not in spec:
         raise ConfigError(f"{where}.{key} requires `default`")
-    restricted = spec[key]
-    if not isinstance(restricted, list):
-        restricted = [restricted] if restricted else []
-    restricted = [str(c) for c in restricted]
+    restricted = as_names(spec[key])
     if not restricted:
         raise ConfigError(f"{where}.{key} must be a competitor or a non-empty list of them")
     unknown = [c for c in restricted if c not in competitors]
@@ -533,12 +543,9 @@ def load_config(path: Path, profile: Profile) -> Config:
     competitors: list[str] = []
     competitors_key = profile.competitors.key if profile.competitors else None
     if competitors_key:
-        raw_competitors = raw.get(competitors_key)
-        if not isinstance(raw_competitors, list):
-            raw_competitors = [raw_competitors] if raw_competitors else []
-        if not raw_competitors:
+        competitors = as_names(raw.get(competitors_key))
+        if not competitors:
             raise ConfigError(f"give `{competitors_key}` to select competitors")
-        competitors = [str(c) for c in raw_competitors]
 
     params_raw = raw.get("params") or {}
     if not isinstance(params_raw, dict):
@@ -585,7 +592,7 @@ def load_config(path: Path, profile: Profile) -> Config:
         elif any(o.name == name and o.defaults is not None for o in options):
             factors.append(name)
 
-    columns = [p.name for p in params] + [o.name for o in options if o.column]
+    columns = value_columns(params, options)
     clashes = set(columns) & {DATETIME_COLUMN, CPUS_COLUMN, *CORE_COLUMNS}
     if profile.competitors:
         clashes |= set(columns) & {profile.competitors.column}
@@ -595,9 +602,7 @@ def load_config(path: Path, profile: Profile) -> Config:
     if duplicates:
         raise ConfigError(f"params have the same names as CLI options: {sorted(duplicates)}")
 
-    repeat = raw.get("repeat", 1)
-    if not isinstance(repeat, int) or isinstance(repeat, bool) or repeat < 1:
-        raise ConfigError("repeat must be a positive integer")
+    repeat = as_positive_int("repeat", raw.get("repeat", 1))
 
     return Config(
         template=None if template is None else base_dir / template,
@@ -917,10 +922,10 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--vary",
-        action="append",
-        metavar="NAMES",
-        help="vary only parameters or CLI options with defaults in comma-separated names "
-        "(can be repeated)",
+        nargs="+",
+        action="extend",
+        metavar="NAME",
+        help="vary only parameters or CLI options with defaults",
     )
     parser.add_argument(
         "--dry-run",
@@ -944,17 +949,17 @@ def main(
     `argv` defaults to `sys.argv[1:]`.
     """
     profile = profile or Profile()
-    args = build_parser(profile).parse_args(sys.argv[1:] if argv is None else argv)
+    parser = build_parser(profile)
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if args.append and args.output is None:
+        parser.error("--append requires -o")
     try:
-        if args.append and args.output is None:
-            raise ConfigError("--append requires -o")
         if not args.bench_bin.is_file():
             raise ConfigError(f"no benchmark binary: {args.bench_bin}")
         args.bench_bin = args.bench_bin.absolute()  # not searched in PATH
         config = load_config(args.config, profile)
         validate_config(args.bench_bin, config)
-        vary = [n for names in args.vary or [] for n in names.split(",") if n]
-        runs = build_runs(config, vary)
+        runs = build_runs(config, args.vary)
         header = csv_row(config.header())
         if args.dry_run:
             show_plan(config, runs, header)

@@ -99,6 +99,9 @@ from matplotlib.ticker import (  # noqa: E402
 # a description and examples of this script in the help
 DESCRIPTION = __doc__ or ""
 
+# a placeholder for `--logx` and `--logy` without bases (i.e., default bases)
+DEFAULT_BASE = 0.0
+
 # a pseudo column for latency distribution (percentiles on the x-axis)
 PERCENTILE = "percentile"
 
@@ -196,6 +199,16 @@ ANNOTATION_MARGIN = 0.08
 
 # the width of error bars relative to `lines.linewidth`
 ERRORBAR_WIDTH_RATIO = 0.6
+
+# reference lines of `--vline` and `--hline` (the width is relative to `lines.linewidth`), which
+# are drawn over bars and under lines (`zorder` of bars and lines is 1 and 2, respectively)
+REFERENCE_LINE_WIDTH_RATIO = 0.6
+REFERENCE_LINE_COLOR = "0.4"
+REFERENCE_LINE_STYLE = "--"
+REFERENCE_LINE_ZORDER = 1.5
+
+# statistics of aggregated results divided by baselines of `--normalize`
+RELATIVE_STATS = ["y", "mean", "median", "std", "min", "max"]
 
 # the ratio of COLORS in filling bars and boxes (the rest is white) to lighten them
 FILL_RATIO = 0.8
@@ -657,6 +670,42 @@ def parse_metric_spec(
     raise ValueError(f"unknown metric in {option}: {name} (use {or_list(names)})")
 
 
+def parse_log_base(
+    text: str,
+) -> float:
+    """Parse a base of a log-scale axis such as `2` or `10`."""
+    try:
+        base = float(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"invalid base: {text}") from e
+    if not base > 1:
+        raise argparse.ArgumentTypeError(f"a base must be greater than one: {text}")
+    return base
+
+
+def log_base(
+    value: float | bool | None,
+    default: float,
+) -> float | None:
+    """Return a base of a log-scale axis, or None for a linear axis.
+
+    `value` is that of `--logx` or `--logy`: None or False without the option, `DEFAULT_BASE`
+    for the option without a base, and a base otherwise.
+    """
+    if value is None or value is False:
+        return None
+    return default if value == DEFAULT_BASE else float(value)
+
+
+def parse_line_value(
+    text: str,
+) -> str:
+    """Parse a value of a reference line: a number or `$COL` (resolved by `reference_values`)."""
+    if is_number(text) or (text.startswith(COLUMN_REFERENCE) and len(text) > 1):
+        return text
+    raise argparse.ArgumentTypeError(f"a number or $COL is required: {text}")
+
+
 def parse_box_quantiles(
     text: str,
 ) -> list[float]:
@@ -967,6 +1016,7 @@ def match_condition(
     if op in ("=", "!="):
         mask = np.zeros(len(df), dtype=bool)
         numeric = pd.api.types.is_numeric_dtype(df[col])
+        formatted = None  # values of the column as strings (formatted once if needed)
         for v in values:
             if not v:  # an empty value matches empty cells
                 mask |= df[col].isna().to_numpy()
@@ -975,7 +1025,9 @@ def match_condition(
             if numeric:
                 mask |= np.isclose(df[col], target)
             else:
-                mask |= (df[col].map(format_value) == target).to_numpy()
+                if formatted is None:
+                    formatted = df[col].map(format_value).to_numpy()
+                mask |= formatted == target
         return mask if op == "=" else ~mask
     if not pd.api.types.is_numeric_dtype(df[col]):
         raise ValueError(f"'{col}' is not numeric for {op}: {cond}")
@@ -1051,20 +1103,78 @@ def aggregate(
     return result
 
 
-def prepare_data(
+def filter_data(
     df: pd.DataFrame,
     spec: MetricSpec,
     keys: list[str],
     args: argparse.Namespace,
 ) -> pd.DataFrame:
-    """Select results of a metric, filter them by conditions, and aggregate them by keys."""
+    """Select results of a metric and filter them by conditions to aggregate them by keys."""
     df = select_metric(df, spec, args.trim_tail)
     df = apply_conditions(df, args.where)
     for key in keys:
         if key not in df.columns:
             raise ValueError(f"unknown column: {key} (columns: {list(df.columns)})")
     check_conditions(df, keys)
-    return aggregate(df, keys, args.agg)
+    return df
+
+
+def normalize(
+    data: pd.DataFrame,
+    base: str,
+    keys: list[str],
+) -> pd.DataFrame:
+    """Divide aggregated results by a baseline selected by a key column (`--normalize`).
+
+    Each row is divided by the baseline with the same values of the other keys: e.g., results
+    of each series by those of `impl=std_mutex` at the same x value (speedups), or those at
+    each x value by those of `thread=1` in the same series (scalability).
+    """
+    col, _, values = parse_condition(base) or ("", "", [])  # validated by `parse_args`
+    others = [k for k in keys if k != col]
+    mask = match_condition(data, col, "=", values, base)
+    if not mask.any():
+        available = ", ".join(format_value(v) for v in data[col].unique())
+        raise ValueError(f"no rows match --normalize {base} (available: {available})")
+    bases = data.loc[mask, [*others, "y"]].rename(columns={"y": "_base"})
+    if others:
+        data = data.merge(bases, on=others, how="left")
+    else:
+        data = data.assign(_base=bases["_base"].iloc[0])
+    missing = data.loc[data["_base"].isna(), others].drop_duplicates()
+    if not missing.empty:
+        raise ValueError(
+            f"no baselines of --normalize {base} for:\n{missing.to_string(index=False)}"
+        )
+    if (data["_base"] == 0).any():
+        raise ValueError(f"baselines of --normalize {base} include zero")
+    data[RELATIVE_STATS] = data[RELATIVE_STATS].div(data["_base"], axis=0)
+    return data.drop(columns="_base")
+
+
+def reference_values(
+    df: pd.DataFrame,
+    values: list[str] | None,
+    option: str,
+) -> list[float]:
+    """Return values of reference lines, resolving `$COL` by filtered results (e.g., `$cpus`)."""
+    result = []
+    for value in values or []:
+        if not value.startswith(COLUMN_REFERENCE):
+            result.append(float(value))
+            continue
+        col = value[len(COLUMN_REFERENCE) :]
+        if col not in df.columns:
+            raise ValueError(f"unknown column in {option} {value} (columns: {list(df.columns)})")
+        unique = df[col].dropna().unique()
+        if len(unique) != 1 or not pd.api.types.is_numeric_dtype(df[col]):
+            listed = ", ".join(format_value(v) for v in unique)
+            raise ValueError(
+                f"{option} {value} requires a single numeric value of '{col}' among results to "
+                f"plot (values: {listed})"
+            )
+        result.append(float(unique[0]))
+    return result
 
 
 ################################################################################
@@ -1212,6 +1322,22 @@ def y_label(
     return f"{name}{sep}[{unit}]"
 
 
+def relative_label(
+    name: str,
+    args: argparse.Namespace,
+    series_labels: dict[Any, str],
+    axis_labels: dict[str, str],
+) -> str:
+    """Return a y-axis label of relative values with their baseline (`--normalize`)."""
+    col, _, values = parse_condition(args.normalize) or ("", "", [""])
+    if col == args.series:
+        base = display_name(values[0], series_labels)
+    else:
+        base = f"{axis_labels.get(col, col)} = {values[0]}"
+    sep = "\n" if args.format in UNIT_ON_NEW_LINE else " "
+    return f"{name}{sep}(vs. {base})"
+
+
 def errorbar_width() -> float:
     """Return the line width of error bars in the current style."""
     return ERRORBAR_WIDTH_RATIO * plt.rcParams["lines.linewidth"]
@@ -1239,29 +1365,102 @@ def error_bars(
     return None
 
 
+def draw_reference_lines(
+    ax: Any,
+    xs: list[float],
+    ys: list[float],
+) -> None:
+    """Draw vertical and horizontal reference lines at positions on the axes."""
+    style = {
+        "color": REFERENCE_LINE_COLOR,
+        "linestyle": REFERENCE_LINE_STYLE,
+        "linewidth": REFERENCE_LINE_WIDTH_RATIO * plt.rcParams["lines.linewidth"],
+        "zorder": REFERENCE_LINE_ZORDER,
+    }
+    for x in xs:
+        ax.axvline(x, **style)
+    for y in ys:
+        ax.axhline(y, **style)
+
+
+def categorical_position(
+    value: float,
+    x_values: list[Any],
+    position: dict[Any, float],
+) -> float:
+    """Return a position of a numeric value among x values at regular intervals.
+
+    A value between two x values is placed between their positions in proportion (e.g., 48
+    at the middle of 32 and 64), so that reference lines such as the number of CPUs can be
+    drawn on categorical axes.
+    """
+    xs = sorted(x_values)
+    for lo, hi in itertools.pairwise(xs):
+        if np.isclose(value, lo):
+            return position[lo]
+        if lo < value < hi:
+            return position[lo] + (value - lo) / (hi - lo) * (position[hi] - position[lo])
+    if np.isclose(value, xs[-1]):
+        return position[xs[-1]]
+    raise ValueError(
+        f"--vline {format_value(value)} is out of the range of x values "
+        f"({format_value(xs[0])} to {format_value(xs[-1])})"
+    )
+
+
+def format_clipped(
+    value: float,
+) -> str:
+    """Format a value of a bar clipped by `--ymax` (e.g., 1234 and 12.3)."""
+    return f"{value:.0f}" if value >= 100 else f"{value:.3g}"
+
+
+def label_clipped_bars(
+    ax: Any,
+    bars: list[tuple[Any, float]],
+) -> None:
+    """Write values of bars exceeding the top of the y-axis at their tops."""
+    top = ax.get_ylim()[1]
+    for bar, value in bars:
+        if value <= top or np.isclose(value, top):
+            continue
+        ax.annotate(
+            format_clipped(value),
+            (bar.get_x() + bar.get_width() / 2, top),
+            xytext=(0, -ANNOTATION_OFFSET_RATIO * plt.rcParams["font.size"]),
+            textcoords="offset points",
+            ha="center",
+            va="top",
+            fontsize=ANNOTATION_FONTSIZE_RATIO * plt.rcParams["font.size"],
+            bbox={"boxstyle": "square,pad=0.1", "facecolor": "white", "edgecolor": "none"},
+        )
+
+
 def set_limits(
     ax: Any,
     args: argparse.Namespace,
-    logx: bool,
-    logy: bool,
+    logx: float | None,
+    logy: float | None,
     zero_x: bool,
 ) -> None:
     """Set scales and limits of axes (the minimum is zero for linear axes by default).
+
+    `logx` and `logy` are bases of log-scale axes, or None for linear axes.
 
     Log-scale axes have labels only at powers of their bases (e.g., 10^0 and 10^1) and
     unlabeled minor ticks (with light grid lines) between them to show log scales; see also
     `fill_log_ticks` for narrow ranges.
     """
-    if logx:
-        ax.set_xscale("log", base=2 if args.along is None else 10)
+    if logx is not None:
+        ax.set_xscale("log", base=logx)
         ax.xaxis.set_minor_formatter(NullFormatter())
     elif zero_x and args.xmin is None:
         ax.set_xlim(left=0)
     if args.xmin is not None or args.xmax is not None:
         ax.set_xlim(args.xmin, args.xmax)
 
-    if logy:
-        ax.set_yscale("log")
+    if logy is not None:
+        ax.set_yscale("log", base=logy)
         ax.yaxis.set_minor_formatter(NullFormatter())
     elif args.ymin is None:
         ax.set_ylim(bottom=0)
@@ -1274,8 +1473,12 @@ def fill_log_ticks(
 ) -> None:
     """Add ticks at 2 and 5 times powers of 10 if a log10-scale axis has less than two ticks.
 
+    Axes with other bases are left as they are.
+
     Labels are written in scientific notation (e.g., 2×10^0) as matplotlib does for powers.
     """
+    if axis.get_scale() != "log" or axis.get_transform().base != 10:
+        return
     low, high = sorted(axis.get_view_interval())
     if low <= 0:
         return
@@ -1337,19 +1540,26 @@ def plot(
     args: argparse.Namespace,
     y: MetricSpec,
     labels: dict[str, dict[Any, str]],
+    lines: tuple[list[float], list[float]],
 ) -> None:
-    """Draw a figure with a column on the x-axis and save it."""
+    """Draw a figure with a column on the x-axis and save it.
+
+    `lines` has x and y values of reference lines (`--vline` and `--hline`).
+    """
     fig, ax = new_figure(args)
     series_labels = labels.get("series", {})
     data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
 
-    # scale values by a unit
-    factor, unit = choose_unit(y.unit, data["y"].max(), args.y_unit)
+    # scale values by a unit (relative values of `--normalize` have no units)
+    factor, unit = 1.0, None
+    if args.normalize is None:
+        factor, unit = choose_unit(y.unit, data["y"].max(), args.yunit)
     for col in ["y", "std", "min", "max"]:
         data[col] = data[col] / factor
 
     # place x values on numeric or categorical positions
     is_dist = args.x == PERCENTILE
+    nines = is_dist and not args.categorical_x  # percentiles on a "nines" scale
     is_box = args.kind == "box"
     x_values = order_x_values(list(data[args.x].unique()), args.x, args.where)
     x_styles = None  # styles for each x value if bars/boxes are colored by x values
@@ -1361,7 +1571,14 @@ def plot(
         and not args.categorical_x
         and pd.api.types.is_numeric_dtype(data[args.x])
     )
-    if is_dist:
+    if args.logx is not None and not numeric_x:
+        raise ValueError(f"--logx requires numeric values of -x {args.x}")
+    if nines:
+        if max(x_values) >= 1:
+            raise ValueError(
+                "the nines scale of percentiles cannot place 1.0 (i.e., the maximum); "
+                f"exclude it by --where {PERCENTILE}<1 or use --categorical-x"
+            )
         position = {v: -math.log10(1 - v) for v in x_values}  # "nines" scale
     elif numeric_x:
         position = {v: v for v in x_values}
@@ -1370,6 +1587,7 @@ def plot(
 
     bar_width = 0.8 / len(series_values)
     proxies = []  # legend handles for bars colored by x values and boxes
+    all_bars = []  # bars with their values to label those clipped by `--ymax`
     for i, (s, k) in enumerate(zip(series_values, style_ids, strict=True)):
         sub = data[data[series_col] == s].copy()
         sub["pos"] = sub[args.x].map(position)
@@ -1414,6 +1632,7 @@ def plot(
                 linewidth=plt.rcParams["patch.linewidth"],
                 error_kw={"elinewidth": errorbar_width()},
             )
+            all_bars += zip(bars, sub["y"], strict=True)
             if x_styles is not None:
                 for v, bar in zip(sub[args.x], bars, strict=True):
                     j = x_styles[x_values.index(v)]
@@ -1429,24 +1648,43 @@ def plot(
             ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
 
     # axes
-    logx = bool(args.logx) and numeric_x and not is_dist
-    logy = args.logy if args.logy is not None else (is_dist or is_box)
+    logx = log_base(args.logx, 2)
+    if args.logy is None:
+        logy = 10.0 if is_dist or is_box else None
+    else:
+        logy = log_base(args.logy, 10)
     set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
-    if is_dist:
-        ticks = [0.5] + [1 - 10**-k for k in range(1, 7) if 1 - 10**-k <= max(x_values) + 1e-9]
+    if nines:
+        # P50, P90, P99, ... within the range of the given percentiles
+        lo, hi = min(x_values) - 1e-9, max(x_values) + 1e-9
+        ticks = [q for q in [0.5] + [1 - 10**-k for k in range(1, 7)] if lo <= q <= hi]
         ax.set_xticks([-math.log10(1 - q) for q in ticks])
         ax.set_xticklabels([format_percent(q) for q in ticks])
-    elif not numeric_x or logx or len(x_values) <= args.max_xticks:
+    elif is_dist:
+        ax.set_xticks([position[v] for v in x_values])
+        ax.set_xticklabels([format_percent(v) for v in x_values])
+    elif not numeric_x or logx is not None or len(x_values) <= args.max_xticks:
         ax.set_xticks([position[v] for v in x_values])
         ax.set_xticklabels(
             [display_name(v, series_labels) if x_styles else format_value(v) for v in x_values]
         )
-        if logx:
+        if logx is not None:
             ax.xaxis.set_minor_locator(NullLocator())  # x values have their own ticks
     if args.kind in ("bar", "box") and args.xmin is None and args.xmax is None:
         ax.set_xlim(-0.5, len(x_values) - 0.5)
-    if logy:
-        fill_log_ticks(ax.yaxis)
+    vlines, hlines = lines
+    if vlines and not pd.api.types.is_numeric_dtype(data[args.x]):
+        raise ValueError(f"--vline requires numeric values of -x {args.x}")
+    if vlines and x_styles is not None:
+        raise ValueError("--vline cannot be used with bars/boxes colored by x values")
+    if nines:
+        vlines = [-math.log10(1 - v) for v in vlines]
+    elif not numeric_x:
+        vlines = [categorical_position(v, x_values, position) for v in vlines]
+    draw_reference_lines(ax, vlines, hlines)
+    if args.ymax is not None:
+        label_clipped_bars(ax, all_bars)
+    fill_log_ticks(ax.yaxis)
     ax.grid(axis="y", which="major")
     ax.grid(axis="y", which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -1454,7 +1692,12 @@ def plot(
     # labels and a legend
     axis_labels = labels.get("axis", {})
     ax.set_xlabel(args.xlabel or axis_labels.get(args.x, args.x))
-    ax.set_ylabel(args.ylabel or y_label(axis_labels.get("y", y.label), unit, args))
+    name = axis_labels.get("y", y.label)
+    if unit is None:
+        ylabel = relative_label(name, args, series_labels, axis_labels)
+    else:
+        ylabel = y_label(name, unit, args)
+    ax.set_ylabel(args.ylabel or ylabel)
     save_figure(fig, ax, args, len(series_values), proxies)
 
 
@@ -1464,11 +1707,13 @@ def plot_parametric(
     x: MetricSpec,
     y: MetricSpec,
     labels: dict[str, dict[Any, str]],
+    lines: tuple[list[float], list[float]],
 ) -> None:
     """Draw a figure with metrics on both axes and save it.
 
     Points of each series are connected in ascending order of the `--along` column (e.g.,
     the number of threads) like recall/latency curves of approximate nearest neighbor search.
+    `lines` has x and y values of reference lines (`--vline` and `--hline`).
     """
     fig, ax = new_figure(args)
     series_labels = labels.get("series", {})
@@ -1476,8 +1721,8 @@ def plot_parametric(
 
     # scale values by units
     x_cols, y_cols = ("x", "x_std", "x_min", "x_max"), ("y", "std", "min", "max")
-    x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.x_unit)
-    y_factor, y_unit = choose_unit(y.unit, data["y"].max(), args.y_unit)
+    x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
+    y_factor, y_unit = choose_unit(y.unit, data["y"].max(), args.yunit)
     for cols, factor in ((x_cols, x_factor), (y_cols, y_factor)):
         for col in cols:
             data[col] = data[col] / factor
@@ -1513,10 +1758,10 @@ def plot_parametric(
     # axes (with margins to keep annotations inside them)
     if args.annotate:
         ax.margins(ANNOTATION_MARGIN)
-    set_limits(ax, args, bool(args.logx), bool(args.logy), zero_x=True)
-    for axis, log in ((ax.xaxis, args.logx), (ax.yaxis, args.logy)):
-        if log:
-            fill_log_ticks(axis)
+    set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
+    draw_reference_lines(ax, *lines)
+    fill_log_ticks(ax.xaxis)
+    fill_log_ticks(ax.yaxis)
     ax.grid(which="major")
     ax.grid(which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -1561,6 +1806,7 @@ def build_parser(
     parser.add_argument(
         "--only",
         nargs="+",
+        action="extend",
         metavar="TEXT",
         help="output only figures whose output paths contain any of the texts (with --config)",
     )
@@ -1625,6 +1871,13 @@ def build_parser(
         "--error-bar", choices=["none", "std", "minmax"], default="none", help="error bars"
     )
     parser.add_argument(
+        "--normalize",
+        metavar="COL=VAL",
+        help="plot values relative to those of a baseline with the same values of the other "
+        "keys: a value of --series (e.g., impl=std_mutex for speedups) or -x (e.g., thread=1 "
+        "for scalability)",
+    )
+    parser.add_argument(
         "--width",
         help=f"a figure width with a unit (in, mm, cm, pt) or a preset {list(WIDTH_PRESETS)} "
         f"(default: {', '.join(f'{v} for {k}' for k, v in DEFAULT_WIDTHS.items())})",
@@ -1648,18 +1901,31 @@ def build_parser(
         "--categorical-x",
         action="store_true",
         help="place x values at regular intervals in ascending order even if they are numbers "
-        "(e.g., 0, 1, 2, 4, ... like line charts of spreadsheets)",
+        "(e.g., 0, 1, 2, 4, ... like line charts of spreadsheets) or percentiles",
     )
     parser.add_argument(
         "--logx",
-        action="store_true",
-        help="use a log-scale x-axis (base 2 for columns, and base 10 for metrics with --along)",
+        type=parse_log_base,
+        nargs="?",
+        const=DEFAULT_BASE,
+        metavar="BASE",
+        help="use a log-scale x-axis with a base (default: 2 for columns, and 10 for metrics "
+        "with --along)",
     )
     parser.add_argument(
         "--logy",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="use a log-scale y-axis (default: only for latency distribution)",
+        type=parse_log_base,
+        nargs="?",
+        const=DEFAULT_BASE,
+        metavar="BASE",
+        help="use a log-scale y-axis with a base (default: 10; used by default for latency "
+        "distribution and box plots)",
+    )
+    parser.add_argument(
+        "--no-logy",
+        dest="logy",
+        action="store_false",
+        help="use a linear y-axis even for latency distribution and box plots",
     )
     parser.add_argument(
         "--trim-tail",
@@ -1671,8 +1937,25 @@ def build_parser(
     parser.add_argument("--xmax", type=float, help="the maximum of the x-axis")
     parser.add_argument("--ymin", type=float, help="the minimum of the y-axis")
     parser.add_argument("--ymax", type=float, help="the maximum of the y-axis")
-    parser.add_argument("--x-unit", help="a unit of the x-axis with --along (e.g., Mops/s)")
-    parser.add_argument("--y-unit", help="a unit of the y-axis (e.g., Mops/s, us, MiB)")
+    parser.add_argument("--xunit", help="a unit of the x-axis with --along (e.g., Mops/s)")
+    parser.add_argument("--yunit", help="a unit of the y-axis (e.g., Mops/s, us, MiB)")
+    parser.add_argument(
+        "--vline",
+        nargs="+",
+        action="extend",
+        type=parse_line_value,
+        metavar="X",
+        help="draw vertical reference lines at x values or $COL (a value of a column among "
+        "results to plot, e.g., $cpus)",
+    )
+    parser.add_argument(
+        "--hline",
+        nargs="+",
+        action="extend",
+        type=parse_line_value,
+        metavar="Y",
+        help="draw horizontal reference lines at y values in the unit of the y-axis or $COL",
+    )
     parser.add_argument("--xlabel", help="a label of the x-axis")
     parser.add_argument("--ylabel", help="a label of the y-axis (including units)")
     parser.add_argument(
@@ -1700,10 +1983,9 @@ def build_parser(
 
 def parse_args(
     argv: list[str],
-    profile: Profile,
+    parser: argparse.ArgumentParser,
 ) -> argparse.Namespace:
-    """Parse command line arguments."""
-    parser = build_parser(profile)
+    """Parse command line arguments with a parser built by `build_parser`."""
     args = parser.parse_args(argv)
     if args.config is not None:
         given = [
@@ -1736,18 +2018,37 @@ def parse_args(
         parser.error("--legend-only requires --series for line plots")
     if args.trim_tail and args.x != TIME:
         parser.error(f"--trim-tail requires -x {TIME}")
+    if args.logx is not None and args.along is None:
+        if args.kind != "line":
+            parser.error("--logx supports only line plots")
+        if args.x == PERCENTILE:
+            parser.error(f"--logx cannot be used with -x {PERCENTILE} (a nines scale)")
+    if args.kind == "box" and args.error_bar != "none":
+        parser.error("box plots do not support --error-bar")
+    if args.normalize is not None:
+        cond = parse_condition(args.normalize)
+        if cond is None or cond[1] != "=" or len(cond[2]) != 1 or not cond[2][0]:
+            parser.error(f"--normalize requires COL=VAL (e.g., impl=std_mutex): {args.normalize}")
+        if args.along is not None:
+            parser.error("--normalize cannot be used with --along")
+        if args.kind == "box":
+            parser.error("box plots do not support --normalize")
+        if cond[0] not in (args.x, args.series):
+            parser.error("--normalize requires a column of -x or --series")
+        if args.yunit is not None:
+            parser.error("--normalize conflicts with --yunit (relative values have no units)")
     if args.categorical_x:
-        if args.logx:
+        if args.logx is not None:
             parser.error("--categorical-x conflicts with --logx")
-        if args.along is not None or args.x == PERCENTILE:
-            parser.error(f"--categorical-x cannot be used with --along or -x {PERCENTILE}")
+        if args.along is not None:
+            parser.error("--categorical-x cannot be used with --along")
     if args.along is None:
         if args.series is not None and args.series == args.x:
             parser.error("-x and --series must be different columns")
         if args.annotate:
             parser.error("--annotate requires --along")
-        if args.x_unit is not None:
-            parser.error("--x-unit requires --along")
+        if args.xunit is not None:
+            parser.error("--xunit requires --along")
     else:
         if args.kind != "line":
             parser.error("--along supports only line plots")
@@ -1801,6 +2102,17 @@ def merge_metrics(
     return data.dropna().reset_index(drop=True)
 
 
+def reference_lines(
+    filtered: pd.DataFrame,
+    args: argparse.Namespace,
+) -> tuple[list[float], list[float]]:
+    """Return x and y values of reference lines (`--vline` and `--hline`)."""
+    return (
+        reference_values(filtered, args.vline, "--vline"),
+        reference_values(filtered, args.hline, "--hline"),
+    )
+
+
 def load_labels(
     path: Path | None,
     profile: Profile,
@@ -1817,39 +2129,46 @@ def load_labels(
 
 def output_figure(
     args: argparse.Namespace,
-    cache: dict[Any, pd.DataFrame],
+    cache: dict[Any, Any],
     profile: Profile,
 ) -> None:
-    """Output a figure specified by parsed arguments (loaded results are cached)."""
+    """Output a figure specified by parsed arguments (loaded results and labels are cached)."""
     op_as_key = OP in (args.x, args.series, args.along)
     series = [args.series] if args.series is not None else []
-    labels = load_labels(args.labels, profile)
+    labels_key = ("labels", args.labels)
+    if labels_key not in cache:
+        cache[labels_key] = load_labels(args.labels, profile)
+    labels = cache[labels_key]
 
-    cache_key = (tuple(args.csv), tuple(args.columns or []))
+    cache_key = ("csv", tuple(args.csv), tuple(args.columns or []))
     if cache_key not in cache:
         cache[cache_key] = load_results(args.csv, args.columns, profile.column_prefixes)
     df = cache[cache_key]
     if args.along is None:
         y = parse_metric_spec(args.y, args.x, args.kind, op_as_key, profile)
         keys = [args.x, *series] + ([PERCENTILE] if args.kind == "box" else [])
-        data = prepare_data(df, y, keys, args)
+        filtered = filter_data(df, y, keys, args)
+        data = aggregate(filtered, keys, args.agg)
+        if args.normalize is not None:
+            data = normalize(data, args.normalize, keys)
         if args.print_data:
             print(data.drop(columns="y").to_string(index=False))
-        plot(data, args, y, labels)
+        plot(data, args, y, labels, reference_lines(filtered, args))
     else:
         x = parse_metric_spec(args.x, None, args.kind, op_as_key, profile, "-x")
         y = parse_metric_spec(args.y, None, args.kind, op_as_key, profile)
         keys = [args.along, *series]
         stats = ["y", "std", "min", "max"]
-        xs = prepare_data(df, x, keys, args)[keys + stats]
+        xs = aggregate(filter_data(df, x, keys, args), keys, args.agg)[keys + stats]
         xs = xs.rename(columns={"y": "x", "std": "x_std", "min": "x_min", "max": "x_max"})
-        ys = prepare_data(df, y, keys, args)[keys + stats]
+        filtered = filter_data(df, y, keys, args)
+        ys = aggregate(filtered, keys, args.agg)[keys + stats]
         data = merge_metrics(xs, ys, keys, x, y)
         if data.empty:
             raise ValueError("no results have both metrics of -x and -y")
         if args.print_data:
             print(data.to_string(index=False))
-        plot_parametric(data, args, x, y, labels)
+        plot_parametric(data, args, x, y, labels, reference_lines(filtered, args))
 
 
 ################################################################################
@@ -1912,7 +2231,7 @@ def options_to_argv(
         if isinstance(value, bool):
             if value:
                 argv.append(name)
-            elif isinstance(action, argparse.BooleanOptionalAction):
+            elif f"--no-{key.replace('_', '-')}" in parser._option_string_actions:
                 argv.append(f"--no-{key.replace('_', '-')}")
         elif isinstance(value, list):
             if action.nargs == "+":
@@ -2010,8 +2329,9 @@ def output_figures(
     profile: Profile,
 ) -> int:
     """Output figures in a config file and report failed ones."""
+    parser = build_parser(profile)
     try:
-        figures = load_config(args.config, build_parser(profile))
+        figures = load_config(args.config, parser)
     except (OSError, ValueError, yaml.YAMLError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -2021,12 +2341,12 @@ def output_figures(
             print(f"ERROR: no figures match {', '.join(args.only)}", file=sys.stderr)
             return 1
 
-    cache: dict[Any, pd.DataFrame] = {}
+    cache: dict[Any, Any] = {}
     failed = []
     for i, (output, argv) in enumerate(figures, start=1):
         print(f"[{i}/{len(figures)}] {output}", file=sys.stderr)
         try:
-            output_figure(parse_args(argv, profile), cache, profile)
+            output_figure(parse_args(argv, parser), cache, profile)
         except SystemExit:
             failed.append(output)  # argparse has already reported the error
         except (OSError, ValueError, yaml.YAMLError) as e:
@@ -2054,7 +2374,7 @@ def main(
     `argv` defaults to `sys.argv[1:]`.
     """
     profile = profile or Profile()
-    args = parse_args(sys.argv[1:] if argv is None else argv, profile)
+    args = parse_args(sys.argv[1:] if argv is None else argv, build_parser(profile))
     try:
         setup_fonts()
     except OSError as e:

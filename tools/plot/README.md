@@ -160,7 +160,7 @@ cpp-benchmark-plot results.csv -o throughput_skew \
   --where thread=8
 ```
 
-Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`).
+Numeric x values are placed by their values, and `--logx` uses a log2-scale x-axis (give a base to change it, e.g., `--logx 10`). `--logx` supports only line plots with numeric x values. `--categorical-x` places them at regular intervals in ascending order instead, like line charts of spreadsheets, which suits values including zero such as the number of retries (e.g., `0, 1, 2, 4`). Bar and box plots always place x values at regular intervals, regardless of `--categorical-x`.
 
 ### Latency
 
@@ -176,9 +176,11 @@ cpp-benchmark-plot results.csv -o latency_dist \
   --where thread=8 skew=1.0
 ```
 
+Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles, so that the scale cannot place P100 (i.e., `1.0`, the maximum); exclude it by `--where percentile<1`. Values of `percentile` are quantiles in [0, 1] as in `-y latency:OP:QUANTILE` and `--box-quantiles`, though ticks show them in percent. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
+
 #### Box Plots
 
-Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`).
+Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`, which is ignored by the other plot types so that config files can give it to all figures). They do not support `--error-bar`.
 
 ```bash
 # box plots of update latency
@@ -235,12 +237,32 @@ cpp-benchmark-plot results.csv -o throughput_phase \
 
 ### Metrics on Both Axes
 
-To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values beside the points. With `--along`, `--logx` uses a log10-scale x-axis. Missing throughput (i.e., operations not executed) is regarded as zero.
+To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values beside the points. With `--along`, `--logx` uses a log10-scale x-axis (give a base to change it, e.g., `--logx 2`). Missing throughput (i.e., operations not executed) is regarded as zero.
 
 ```bash
 # read/update throughput of each implementation over the number of threads
 cpp-benchmark-plot results.csv -o rw_throughput \
   -x throughput:Read -y throughput:Update --along thread --annotate \
+  --where skew=1.0
+```
+
+### Relative Values and Reference Lines
+
+`--normalize COL=VAL` divides values by those of a baseline with the same values of the other keys. The baseline is a value of `--series` (e.g., `impl=std_mutex` divides each series by `std_mutex` at the same x value for speedups) or `-x` (e.g., `thread=1` divides each x value by the result with one thread in the same series for scalability). Values and error bars are divided after aggregation (`--agg`), so the baseline itself is drawn at 1. It does not support `--along` and box plots.
+
+`--vline` and `--hline` draw dashed reference lines at values in the units of the axes (e.g., `--hline 1` for relative values) or at `$COL`, a value of a column among results to plot (e.g., `$cpus` recorded by [cpp-benchmark-measure](../measure)), which must be unique among them. Units of metrics are chosen automatically, so fix them to give values of metrics (e.g., `--hline 10 --yunit Mops/s`). On x-axes at regular intervals, a value between x values is placed between them in proportion (e.g., 24 at the middle of 16 and 32).
+
+```bash
+# speedups over std_mutex with lines at 1x and the number of CPUs
+cpp-benchmark-plot results.csv -o speedup \
+  -y throughput -x thread --logx \
+  --normalize impl=std_mutex --hline 1 --vline '$cpus' \
+  --where skew=1.0
+
+# scalability (i.e., throughput relative to that with one thread)
+cpp-benchmark-plot results.csv -o scalability \
+  -y throughput -x thread --logx \
+  --normalize thread=1 \
   --where skew=1.0
 ```
 
@@ -304,7 +326,7 @@ cpp-benchmark-plot --config figures.yaml --only p99 legend
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
 - Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
 - `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
-- `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`).
+- `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`). A number gives a value of the option, such as a base of a log-scale axis (e.g., `logx: 2` for `--logx 2`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
 - Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions.
 - All figures are output again for each run. Failed figures are reported at the end without stopping the others.
@@ -332,8 +354,10 @@ axis:
 - The height is `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width, or `--height`. The default size of SVG figures is thus 10.5 cm x 6 cm.
 - SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Units of y-axis labels are put on new lines to fit them into short axes; shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
-- SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
-- Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--y-unit`.
+- SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
+- Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--yunit` (and `--xunit` for metrics on the x-axis with `--along`).
+- Bars exceeding `--ymax` are clipped with their values written at the top of the axes, so that a much faster implementation does not squash the others.
+- `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
 - Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
 - Fonts with CFF outlines are converted into TrueType ones and cached in the matplotlib cache directory (e.g., `~/.cache/matplotlib`), because matplotlib embeds them into PDF files incorrectly. Remove the cache directory if installed fonts are not found.
