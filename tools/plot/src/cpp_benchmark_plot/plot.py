@@ -216,7 +216,7 @@ ERRORBAR_WIDTH_RATIO = 0.6
 XTICK_GAP_RATIO = 0.5
 
 # the maximum number of markers on each line of timelines (`-x time`), whose points are dense
-MAX_TIMELINE_MARKERS = 12
+MAX_TIMELINE_MARKERS = 6
 
 # the maximum number of unlabeled minor ticks between labeled ones on the x-axis, above which
 # minor ticks are omitted (e.g., timelines)
@@ -2069,8 +2069,10 @@ def plot(
         else:
             style = line_style(k)
             if args.x == TIME:
-                # thin markers out on dense timelines (lines and markers show series)
-                style["markevery"] = max(1, math.ceil(len(x_values) / MAX_TIMELINE_MARKERS))
+                # thin markers out on dense timelines (lines and markers show series), shifting
+                # them among series so as not to overlap
+                step = max(1, math.ceil(len(x_values) / MAX_TIMELINE_MARKERS))
+                style["markevery"] = (i * step // len(series_values), step)
             ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
             if baselines is not None:
                 draw_series_hline(ax, baselines[baselines[series_col] == s], k, args)

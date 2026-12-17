@@ -214,7 +214,7 @@ cpp-benchmark-plot results.csv -o throughput_time_op \
   --where impl=b-tree thread=8 skew=1.0
 ```
 
-- Timelines support only line plots, and markers are thinned out so that each line has at most 12 markers (`MAX_TIMELINE_MARKERS`).
+- Timelines support only line plots, and markers are thinned out so that each line has at most 6 markers (`MAX_TIMELINE_MARKERS`), shifted among series so as not to overlap.
 - Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
 - The x-axis starts at zero, and CSV files must not have a column named `time`.
 - `--trim-tail` removes intervals that end after the first worker finished (given by `FirstWorkerEnd` rows), because the remaining workers run with lower contention and their throughput may rise. The time is matched by columns in `--columns` (e.g., `impl` and `thread`), and the earliest one is used for repeated results.
