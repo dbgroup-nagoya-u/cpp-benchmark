@@ -273,7 +273,7 @@ cpp-benchmark-plot results.csv -o scalability \
 cpp-benchmark-plot results.csv -o fallback \
   -y throughput -x max_retry --categorical-x \
   --series-hline max_retry= \
-  --where impl=opt_backoff_lock,omcs_lock
+  --where impl!=std_mutex
 ```
 
 ### Sharing Legends among Figures
