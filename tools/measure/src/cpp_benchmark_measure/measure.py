@@ -250,21 +250,31 @@ def generate_values(name: str, spec: dict[Any, Any]) -> list[Any]:
     - `{divide_cpus: n}` divides the number of available logical CPUs into `n` equal parts,
       rounding them down, and replaces zero with one (e.g., `[1, 2, 4, ..., 16]` for `n = 8`
       and 16 CPUs). `min: m` replaces values less than `m` with `m` instead (e.g., `[2, 4,
-      ..., 16]` for `m = 2`). Duplicate values are removed.
+      ..., 16]` for `m = 2`), and `select: [i, ...]` keeps only `i` parts of them (e.g., `[8,
+      16]` for `n = 2` and `[1, 2]`). Duplicate values are removed.
     """
     if "start" in spec:
         return generate_range(name, spec)
     if spec == {"max_cpus": True}:
         return [available_cpus()]
-    if "divide_cpus" not in spec or not set(spec) <= {"divide_cpus", "min"}:
+    if "divide_cpus" not in spec or not set(spec) <= {"divide_cpus", "min", "select"}:
         raise ConfigError(
             f"{name} must be a value, a list, `{{start: .., stop: .., step: ..}}`, "
-            "`{max_cpus: true}`, or `{divide_cpus: <parts>}` (optionally with `min: <value>`)"
+            "`{max_cpus: true}`, or `{divide_cpus: <parts>}` (optionally with `min: <value>` "
+            "and `select: [<part>, ...]`)"
         )
     parts = as_positive_int(f"{name}.divide_cpus", spec["divide_cpus"])
     lower = as_positive_int(f"{name}.min", spec.get("min", 1))
+    selected = spec.get("select", list(range(parts + 1)))
+    if (
+        not isinstance(selected, list)
+        or not selected
+        or not all(isinstance(i, int) and not isinstance(i, bool) for i in selected)
+        or not all(0 <= i <= parts for i in selected)
+    ):
+        raise ConfigError(f"{name}.select must be a non-empty list of integers from 0 to {parts}")
     cpus = available_cpus()
-    return list(dict.fromkeys(max(lower, cpus * i // parts) for i in range(parts + 1)))
+    return list(dict.fromkeys(max(lower, cpus * i // parts) for i in selected))
 
 
 ################################################################################
