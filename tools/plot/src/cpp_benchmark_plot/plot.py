@@ -711,7 +711,7 @@ def parse_line_value(
 def parse_box_quantiles(
     text: str,
 ) -> list[float]:
-    """Parse quantiles for whiskers and boxes such as `0.0001,0.25,0.5,0.75,0.9999`."""
+    """Parse quantiles for whiskers and boxes such as `0.01,0.25,0.5,0.75,0.99`."""
     try:
         quantiles = [float(q) for q in text.split(",")]
     except ValueError as e:
@@ -1861,10 +1861,10 @@ def build_parser(
     parser.add_argument(
         "--box-quantiles",
         type=parse_box_quantiles,
-        default=parse_box_quantiles("0.0001,0.25,0.5,0.75,0.9999"),
+        default=parse_box_quantiles("0.01,0.25,0.5,0.75,0.99"),
         metavar="Q,Q,Q,Q,Q",
         help="quantiles of the lower whisker, box, median, box, and upper whisker "
-        "(default: 0.0001,0.25,0.5,0.75,0.9999)",
+        "(default: 0.01,0.25,0.5,0.75,0.99)",
     )
     parser.add_argument(
         "--agg", choices=["mean", "median", "min", "max"], default="mean", help="aggregation"
