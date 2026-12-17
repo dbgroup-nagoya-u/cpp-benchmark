@@ -1552,11 +1552,23 @@ class XTicks:
         ax.set_xticks(others, minor=True)
 
     def step(self) -> float | None:
-        """Return the interval of evenly spaced x values, or None if they are not."""
+        """Return the interval of evenly spaced x values, or None if they are not.
+
+        Values after the last evenly spaced one are allowed within the interval, because the
+        last intervals of timelines may end at different times (e.g., 2.002 after 1.99 and 2.0
+        in steps of 0.01).
+        """
         if self.values is None or len(self.values) < 2:
             return None
-        diffs = [b - a for a, b in itertools.pairwise(self.values)]
-        return diffs[0] if np.allclose(diffs, diffs[0], rtol=1e-6, atol=0) else None
+        step = self.values[1] - self.values[0]
+        count = 1  # the number of evenly spaced values
+        for a, b in itertools.pairwise(self.values):
+            if not math.isclose(b - a, step, rel_tol=1e-6):
+                break
+            count += 1
+        if count < 2 or self.values[-1] > self.values[count - 1] + step * (1 + 1e-6):
+            return None
+        return step
 
     def strides(
         self,
