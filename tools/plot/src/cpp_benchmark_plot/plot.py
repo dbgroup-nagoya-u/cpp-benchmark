@@ -2080,8 +2080,8 @@ def build_parser(
     parser.add_argument(
         "--format",
         choices=OUTPUT_FORMATS,
-        default=OUTPUT_FORMATS[0],
-        help=f"the format of an output file (default: {OUTPUT_FORMATS[0]})",
+        help=f"the format of an output file (default: {OUTPUT_FORMATS[0]}), which overrides "
+        "formats in --config",
     )
     parser.add_argument(
         "--config",
@@ -2286,7 +2286,7 @@ def parse_args(
         given = [
             name
             for name, value in vars(args).items()
-            if name not in ("config", "only")
+            if name not in ("config", "only", "format")
             and value not in (None, [])  # nargs="*" gives [] instead of the default None
             and value != parser.get_default(name)
         ]
@@ -2295,6 +2295,8 @@ def parse_args(
         return args
     if args.only is not None:
         parser.error("--only requires --config")
+    if args.format is None:
+        args.format = OUTPUT_FORMATS[0]
     missing = [
         name
         for name, value in (("csv", args.csv), ("-o", args.output), ("-x", args.x), ("-y", args.y))
@@ -2556,14 +2558,36 @@ def placeholders(
     return {f for _, f, _, _ in string.Formatter().parse(text) if f is not None}
 
 
+def split_format_options(
+    options: dict[str, Any],
+    name: str,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Split options into common ones and those of each format (e.g., `svg: {abbreviate: true}`)."""
+    common = {k: v for k, v in options.items() if k not in OUTPUT_FORMATS}
+    sections = {}
+    for fmt in OUTPUT_FORMATS:
+        section = options.get(fmt) or {}
+        if not isinstance(section, dict):
+            raise ValueError(f"{name}: '{fmt}' must be a mapping of options")
+        invalid = sorted(set(section) & {"format", "output", "foreach", "figures", *OUTPUT_FORMATS})
+        if invalid:
+            raise ValueError(f"{name}: '{fmt}' cannot have {', '.join(invalid)}")
+        sections[fmt] = section
+    return common, sections
+
+
 def load_config(
     path: Path,
     parser: argparse.ArgumentParser,
+    fmt_override: str | None = None,
 ) -> list[tuple[str, list[str]]]:
     """Expand a config file into pairs of output paths and command line arguments.
 
     Top-level options are shared among figures and overridden by options of each figure,
-    except that conditions (`where`) are concatenated. `where` is a list of conditions or a
+    except that conditions (`where`) are concatenated. Options in `svg` and `pdf` are used
+    only for figures of the format, overriding the others at the same level (i.e., top-level
+    options, those of SVG/PDF, options of each figure, and those of SVG/PDF in this order). The
+    format of figures is `fmt_override` if given (`--format`). `where` is a list of conditions or a
     mapping from columns to values. `foreach` maps columns to values, and a figure is output
     for each combination of them with the values embedded in its output path (e.g.,
     `fig/{skew}`). A value is also embedded in metrics of `x` and `y` if they have its
@@ -2574,17 +2598,22 @@ def load_config(
     if not isinstance(config, dict) or not isinstance(config.get("figures"), list):
         raise ValueError(f"{path}: a mapping with a list of 'figures' is required")
     base = path.parent
-    shared = {k: v for k, v in config.items() if k != "figures"}
+    shared, shared_sections = split_format_options(
+        {k: v for k, v in config.items() if k != "figures"}, str(path)
+    )
 
     figures = []
     for i, figure in enumerate(config["figures"]):
         name = f"{path}: figures[{i}]"
         if not isinstance(figure, dict):
             raise ValueError(f"{name} is not a mapping")
-        options = {**shared, **figure}
-        options["where"] = as_conditions(shared.get("where"), name) + as_conditions(
-            figure.get("where"), name
-        )
+        own, own_sections = split_format_options(figure, name)
+        fmt = str(fmt_override or own.get("format") or shared.get("format") or OUTPUT_FORMATS[0])
+        if fmt not in OUTPUT_FORMATS:
+            raise ValueError(f"{name}: unknown format '{fmt}' (use {or_list(OUTPUT_FORMATS)})")
+        layers = [shared, shared_sections[fmt], own, own_sections[fmt]]
+        options = {k: v for layer in layers for k, v in layer.items()} | {"format": fmt}
+        options["where"] = [c for layer in layers for c in as_conditions(layer.get("where"), name)]
         if "config" in options or "only" in options:
             raise ValueError(f"{name} cannot have 'config' or 'only'")
         output = options.get("output")
@@ -2623,7 +2652,6 @@ def load_config(
                 argv = options_to_argv(expanded, parser)
             except ValueError as e:
                 raise ValueError(f"{name}: {e}") from e
-            fmt = str(options.get("format") or OUTPUT_FORMATS[0])
             figures.append((str(with_extension(Path(expanded["output"]), fmt)), argv))
     return figures
 
@@ -2635,7 +2663,7 @@ def output_figures(
     """Output figures in a config file and report failed ones."""
     parser = build_parser(profile)
     try:
-        figures = load_config(args.config, parser)
+        figures = load_config(args.config, parser, args.format)
     except (OSError, ValueError, yaml.YAMLError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1

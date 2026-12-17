@@ -293,6 +293,9 @@ labels: labels.yaml
 legend: none
 format: pdf  # svg (default) or pdf
 where: {skew: 1.0}
+svg:  # options only for SVG figures (e.g., with `--format svg`)
+  legend: top
+  abbreviate: true
 
 figures:
   - output: fig/throughput
@@ -309,6 +312,7 @@ figures:
     y: latency
     x: op
     where: {thread: 8, op: [Read, Update]}
+    pdf: {height: 4cm}  # options of this figure only for PDF
   - output: fig/legend
     y: throughput
     x: thread
@@ -321,10 +325,14 @@ cpp-benchmark-plot --config figures.yaml
 
 # output only figures whose output paths contain any of given texts
 cpp-benchmark-plot --config figures.yaml --only p99 legend
+
+# output all figures in SVG for slides, overriding `format` in the file
+cpp-benchmark-plot --config figures.yaml --format svg
 ```
 
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
-- Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
+- Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures). `--format` overrides formats in the file, which is the only option usable with `--config` other than `--only`.
+- `svg` and `pdf` give options only for figures of the format at the top level and in each figure, overriding the other options at the same level (i.e., top-level options, those of `svg`/`pdf`, options of each figure, and those of its `svg`/`pdf` in this order). They cannot have `format`, `output`, and `foreach`, and their `where` is concatenated as well.
 - `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`). A number gives a value of the option, such as a base of a log-scale axis (e.g., `logx: 2` for `--logx 2`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
