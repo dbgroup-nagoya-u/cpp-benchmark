@@ -176,11 +176,11 @@ cpp-benchmark-plot results.csv -o latency_dist \
   --where thread=8 skew=1.0
 ```
 
-Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles, so that the scale cannot place P100 (i.e., `1.0`, the maximum); exclude it by `--where percentile<1`. Values of `percentile` are quantiles in [0, 1] as in `-y latency:OP:QUANTILE` and `--box-quantiles`, though ticks show them in percent. `--categorical-x` places all the percentiles at regular intervals with their own ticks instead, and `--where` selects percentiles to draw (e.g., `--categorical-x --where percentile>=0.9` for P90, P95, P99, P99.9, and P99.99).
+Percentiles from P90 to below P100 (i.e., P90, P95, P99, P99.9, and P99.99 of the default percentiles) are drawn by default; `--where` with conditions of `percentile` selects others instead (e.g., `--where percentile<1` for all the percentiles except P100). Percentiles are placed on a "nines" scale (i.e., P90, P99, and P99.9 at regular intervals) with ticks of P50, P90, P99, ... within the range of the given percentiles, so that the scale cannot place P100 (i.e., `1.0`, the maximum). Values of `percentile` are quantiles in [0, 1] as in `-y latency:OP:QUANTILE` and `--box-quantiles`, though ticks show them in percent. `--categorical-x` places the percentiles at regular intervals with their own ticks instead.
 
 #### Box Plots
 
-Box plots show P0.01/P99.99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`, which is ignored by the other plot types so that config files can give it to all figures). They do not support `--error-bar`.
+Box plots show P1/P99 as whiskers, P25/P75 as boxes, and P50 as lines by default (see `--box-quantiles`, which is ignored by the other plot types so that config files can give it to all figures). They do not support `--error-bar`.
 
 ```bash
 # box plots of update latency
@@ -214,7 +214,7 @@ cpp-benchmark-plot results.csv -o throughput_time_op \
   --where impl=b-tree thread=8 skew=1.0
 ```
 
-- Timelines support only line plots, and markers are thinned out so that each line has at most `--max-xticks` markers.
+- Timelines support only line plots, and markers are thinned out so that each line has at most 12 markers (`MAX_TIMELINE_MARKERS`).
 - Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
 - The x-axis starts at zero, and CSV files must not have a column named `time`.
 - `--trim-tail` removes intervals that end after the first worker finished (given by `FirstWorkerEnd` rows), because the remaining workers run with lower contention and their throughput may rise. The time is matched by columns in `--columns` (e.g., `impl` and `thread`), and the earliest one is used for repeated results.
@@ -293,6 +293,9 @@ labels: labels.yaml
 legend: none
 format: pdf  # svg (default) or pdf
 where: {skew: 1.0}
+svg:  # options only for SVG figures (e.g., with `--format svg`)
+  legend: top
+  abbreviate: true
 
 figures:
   - output: fig/throughput
@@ -309,6 +312,7 @@ figures:
     y: latency
     x: op
     where: {thread: 8, op: [Read, Update]}
+    pdf: {height: 4cm}  # options of this figure only for PDF
   - output: fig/legend
     y: throughput
     x: thread
@@ -321,10 +325,14 @@ cpp-benchmark-plot --config figures.yaml
 
 # output only figures whose output paths contain any of given texts
 cpp-benchmark-plot --config figures.yaml --only p99 legend
+
+# output all figures in SVG for slides, overriding `format` in the file
+cpp-benchmark-plot --config figures.yaml --format svg
 ```
 
 - Options of each figure override top-level ones, except that conditions of `where` are concatenated.
-- Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures).
+- Output paths can omit extensions, which are appended according to `format` (e.g., `format: pdf` for all figures). `--format` overrides formats in the file, which is the only option usable with `--config` other than `--only`.
+- `svg` and `pdf` give options only for figures of the format at the top level and in each figure, overriding the other options at the same level (i.e., top-level options, those of `svg`/`pdf`, options of each figure, and those of its `svg`/`pdf` in this order). They cannot have `format`, `output`, and `foreach`, and their `where` is concatenated as well.
 - `where` is a list of conditions (e.g., `[thread=8, "op=Read,Update", "thread<=$cpus"]`) or a mapping from columns to values (e.g., `{thread: $cpus, op: [Read, Update]}`). Quote conditions with commas in a flow sequence, because YAML splits them. In a mapping, keys can end with an operator other than `=` (e.g., `{op!=: Total, thread<=: $cpus}`).
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`). A number gives a value of the option, such as a base of a log-scale axis (e.g., `logx: 2` for `--logx 2`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
@@ -344,7 +352,12 @@ axis:
   thread: Number of threads
   x: Read throughput  # the x-axis label of a metric with `--along` (without units)
   y: Throughput  # the y-axis label without units
+abbreviations:  # words replaced in axis labels longer than the axes
+  latency: lat.
+  throughput: thr.
 ```
+
+Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output (fix it by `--xlabel` or `--ylabel`). A warning is output if a label is still longer than the axes after that.
 
 ## Figure Styles
 
@@ -355,6 +368,7 @@ axis:
 - SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Units of y-axis labels are put on new lines to fit them into short axes; shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
 - SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
+- Ticks are put at all x values (or percentiles), and those of numbers are thinned out if their labels overlap: the labels remain every two or more values (e.g., `0, 0.5, 1` among skew parameters in steps of 0.25, `5, 10, 15` for timelines in steps of 0.1 seconds, and `1, 4, 16` for the number of threads on a log2-scale x-axis), and the others become unlabeled minor ticks. A note is output to the standard error, and `--xtick-stride` fixes the stride to keep ticks consistent among figures. Labels of other values (e.g., names of implementations) are not thinned out, and a warning is output if they overlap.
 - Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--yunit` (and `--xunit` for metrics on the x-axis with `--along`).
 - Bars exceeding `--ymax` are clipped with their values written at the top of the axes, so that a much faster implementation does not squash the others.
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.

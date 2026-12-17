@@ -26,6 +26,7 @@ overrides:
     words:
       - acmart
       - addfont
+      - allclose
       - axhline
       - axisbelow
       - axvline
@@ -80,6 +81,7 @@ overrides:
       - pyproject
       - pyyaml
       - rcdefaults
+      - rtol
       - setuptools
       - sfnt
       - showfliers

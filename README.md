@@ -29,7 +29,11 @@
 sudo apt update && sudo apt install -y \
   build-essential \
   cmake
+cd <path_to_your_workspace>
+git clone https://github.com/dbgroup-nagoya-u/cpp-benchmark.git
 ```
+
+CMake fetches the other dependencies during the configuration: [cpp-utility](https://github.com/dbgroup-nagoya-u/cpp-utility), [Abseil](https://abseil.io/) if `CPP_BENCH_BUILD_ABSL_FLAGS` is `ON`, and [GoogleTest](https://github.com/google/googletest) for unit tests.
 
 ### Build Options
 
@@ -48,12 +52,11 @@ sudo apt update && sudo apt install -y \
 ### Build and Run Unit Tests
 
 ```bash
-mkdir build && cd build
-cmake .. \
+cmake -S . -B build/release \
   -DCMAKE_BUILD_TYPE=Release \
   -DCPP_BENCH_BUILD_TESTS=ON
-cmake --build . --parallel --config Release
-ctest -C Release
+cmake --build build/release --parallel
+ctest --test-dir build/release
 ```
 
 ## Usage
@@ -283,7 +286,7 @@ flowchart TD
 This benchmarker is designed to compare the relative performance of operations whose latency ranges from hundreds of nanoseconds to several microseconds.
 
 - **Latency**: Each worker measures only the duration of each `Target::Execute` call. Preparation for each operation (i.e., generating it with `OperationEngine::OPIter`) is excluded from measurements because it depends on workloads. If `Target::Execute` returns `n > 1` (e.g., the number of records read by a scan), the measured duration divided by `n` is recorded as the latency of `n` executions.
-- **Percentile latency**: Latency is recorded in a fixed-size sketch based on DDSketch, so percentiles are approximate with a relative error of about 0.7%. Percentiles are given by `Builder::SetTargetLatency` (default: `dbgroup::benchmark::kDefaultTargetLatency`, i.e., `0.0001,0.25,0.5,0.75,0.9,0.95,0.99,0.999,0.9999`), where `0` and `1.0` give the exact minimum and maximum. `dbgroup::benchmark::ParseTargetLatency` (defined in `dbgroup/benchmark/validator.hpp`) converts such a comma-separated list given as a command line argument.
+- **Percentile latency**: Latency is recorded in a fixed-size sketch based on DDSketch, so percentiles are approximate with a relative error of about 0.7%. Percentiles are given by `Builder::SetTargetLatency` (default: `dbgroup::benchmark::kDefaultTargetLatency`, i.e., `0.01,0.25,0.5,0.75,0.9,0.95,0.99,0.999,0.9999`), where `0` and `1.0` give the exact minimum and maximum. `dbgroup::benchmark::ParseTargetLatency` (defined in `dbgroup/benchmark/validator.hpp`) converts such a comma-separated list given as a command line argument.
 - **Throughput**: The total number of executions is divided by the average measured duration per worker (i.e., the sum of measured durations divided by the number of workers). Thus, throughput is another view of average latency rather than wall-clock throughput, and it is intended for relative comparisons. Throughput of each operation type is computed only from the measured durations of that type, so the sum of them does not necessarily equal the total throughput.
 - **Timeline**: Intervals start when workers start measurement, and each operation is counted in the interval where it starts (i.e., where the previous operation of the same worker ended). Throughput in each interval is the number of executions divided by the length of the interval (i.e., wall-clock throughput), unlike overall throughput. Thus, overall throughput is not equal to the average of throughput in intervals.
 - **Termination**: Each worker stops when its `OperationEngine::OPIter` runs out of operations (e.g., in workloads that build or destroy an index) or when a timeout expires (see `Builder::SetTimeOut`), whichever comes first. When the timeout expires, each worker stops after completing its current operation. Note that if some workers finish earlier than others, the remaining workers run with lower contention. Thus, in workloads measured until a timeout, let `OperationEngine::OPIter` generate enough operations so that no worker runs out of them before the timeout.
@@ -299,6 +302,7 @@ This benchmarker is designed to compare the relative performance of operations w
 
 ## Acknowledgments
 
-This work is based on results obtained from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO). In addition, this work was supported partly by KAKENHI (16H01722 and 20K19804).
+<!-- cSpell:disable -->
+This work is based on results from project JPNP16007 commissioned by the New Energy and Industrial Technology Development Organization (NEDO), and it was supported partially by KAKENHI (JP16H01722, JP20K19804, JP22H03594, and JP25K21206).
 
-We used Claude, a generative AI model developed by Anthropic, to assist with development tasks such as debugging.
+We used Claude, an AI model developed by Anthropic, to assist with development tasks such as debugging.

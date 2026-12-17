@@ -45,16 +45,16 @@ Give a benchmark binary and a config file. Progress and errors are output to std
 
 ```bash
 # measure with a config file and output results to a CSV file
-cpp-benchmark-measure ./build/bench config.yaml -o results.csv
+cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv
 
 # add results to an existing CSV file (its header must match)
-cpp-benchmark-measure ./build/bench config.yaml -o results.csv --append
+cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv --append
 
 # show combinations and generated input files without running benchmarks
-cpp-benchmark-measure ./build/bench config.yaml --dry-run
+cpp-benchmark-measure ./build/release/bench config.yaml --dry-run
 
 # vary only some of parameters with defaults (see below)
-cpp-benchmark-measure ./build/bench config.yaml -o results.csv --vary skew num_thread
+cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv --vary skew num_thread
 ```
 
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
