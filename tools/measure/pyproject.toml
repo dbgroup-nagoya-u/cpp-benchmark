@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cpp-benchmark-measure"
-version = "0.4.0"
+version = "0.5.0"
 description = "Run benchmarks with cpp-benchmark over parameters and output results as CSV files"
 readme = "README.md"
 license = "Apache-2.0"
