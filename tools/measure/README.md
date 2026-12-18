@@ -55,11 +55,16 @@ cpp-benchmark-measure ./build/release/bench config.yaml --dry-run
 
 # vary only some of parameters with defaults (see below)
 cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv --vary skew num_thread
+
+# override values in the config file (e.g., a trial run with a small input)
+cpp-benchmark-measure ./build/release/bench config.yaml -o trial.csv \
+  --set repeat=1 size=1e6 duration=1 'num_thread=[1, 2]'
 ```
 
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
 - `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement. It also shows the number of runs for each parameter varied one at a time.
+- `--set NAME=VALUE` overrides a value in the config file without editing it, where `VALUE` is in YAML (e.g., `'num_thread=[1, 2]'` for a list and `retry=` for an empty string). `NAME` is a parameter in `params`, a CLI option, or another top-level key (e.g., `repeat`). Values of a parameter with `path` are replaced, and those of the other parameters (e.g., templates) are selected by their names (e.g., `workload=[a, c]`). Parameters and CLI options with `default` are fixed to the given values.
 - Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
 
 ## Config Files
@@ -103,7 +108,7 @@ num_thread: { divide_cpus: 8 }                     # available CPUs divided into
 - Write a comma-separated list as a string (e.g., `target_latency: "0.5,0.99"`), because a list is swept.
 - An empty string gives an option without a value (e.g., `--retry=`), which leaves an optional flag of Abseil unset, and is output as an empty cell.
 - `{start: <a>, stop: <b>, step: <c>}` generates values from `a` to `b` (inclusive) at regular intervals. Use `divide: <n>` (the number of equal parts) or `factor: <r>` (a ratio, e.g., 2 for powers of two) instead of `step` as needed.
-- `{divide_cpus: <n>}` divides the number of available logical CPUs into `n` equal parts, rounding them down, replacing zero with one, and removing duplicates (e.g., `[1, 2, 4, ..., 14, 16]` for `n = 8` with 16 CPUs). `min: <m>` replaces values less than `m` with `m` instead (e.g., `{divide_cpus: 8, min: 2}` gives `[2, 4, ..., 14, 16]` for benchmarks needing two or more threads).
+- `{divide_cpus: <n>}` divides the number of available logical CPUs into `n` equal parts, rounding them down, replacing zero with one, and removing duplicates (e.g., `[1, 2, 4, ..., 14, 16]` for `n = 8` with 16 CPUs). `min: <m>` replaces values less than `m` with `m` instead (e.g., `{divide_cpus: 8, min: 2}` gives `[2, 4, ..., 14, 16]` for benchmarks needing two or more threads). `select: [<i>, ...]` keeps only `i` parts of them in the order (e.g., `{divide_cpus: 2, select: [1, 2]}` gives `[8, 16]`, a half of CPUs and all of them, and `{divide_cpus: 8, select: [4, 7, 8]}` gives `[8, 14, 16]`), which `$cpus*i/n` of cpp-benchmark-plot selects among results.
 - Available CPUs are those of the command, so they reflect `numactl` and `taskset`.
 
 Generated values are integers if `start`, `stop`, and `step` (or `factor`) are integers (or `divide` gives integral steps), and floating-point numbers otherwise. They are computed in decimal, so they are output as written (e.g., `0.3` instead of `0.30000000000000004`).

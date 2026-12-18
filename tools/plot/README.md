@@ -108,7 +108,7 @@ if __name__ == "__main__":
 
 The following examples assume that columns `impl`, `thread`, and `skew` are prepended to results and named by a profile (or `--columns`).
 
-Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. Repeated results are averaged (see `--agg`).
+Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. A legend of another column (e.g., `--series page_size --where impl=b-tree`) is titled by its axis label, which `--legend-title` overrides (`''` for none). Repeated results are averaged (see `--agg`).
 
 ```bash
 # throughput over the number of threads
@@ -137,7 +137,7 @@ Conditions have the following operators, and rows must satisfy all the condition
 
 Values of conditions can also be the following, which do not depend on machines or results:
 
-- `$COL` refers to the value of another column `COL` in each row (e.g., `'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure), and `'thread<=$cpus'` for those without oversubscription).
+- `$COL` refers to the value of another column `COL` in each row (e.g., `'thread=$cpus'` for results with as many threads as CPUs recorded by [cpp-benchmark-measure](../measure), and `'thread<=$cpus'` for those without oversubscription). `$COL*N/M` multiplies the value by a positive integer `N` and then divides it by a positive integer `M` rounding down, and either of them can be omitted (e.g., `'thread=$cpus/2'` for results with a half of CPUs and `'thread=$cpus*7/8'`, which match values of `{divide_cpus: 8}` of cpp-benchmark-measure in the same rounding).
 - `max()` and `min()` are the maximum and minimum values of a numeric column among rows satisfying the other conditions (e.g., `'thread=max()'`), which are applied after the other conditions.
 - An empty value matches empty cells, such as those of options omitted in some runs (e.g., `retry=` and `retry!=`, or `retry: ""` in config files). A column is numeric if its values other than empty cells are numbers.
 
@@ -214,7 +214,7 @@ cpp-benchmark-plot results.csv -o throughput_time_op \
   --where impl=b-tree thread=8 skew=1.0
 ```
 
-- Timelines support only line plots, and markers are thinned out so that each line has at most 12 markers (`MAX_TIMELINE_MARKERS`).
+- Timelines support only line plots, and markers are thinned out so that each line has at most 6 markers (`MAX_TIMELINE_MARKERS`), shifted among series so as not to overlap.
 - Repeated results are aggregated for each interval. The last intervals of runs may end at different times (e.g., when operations run out), so they are drawn as separate points.
 - The x-axis starts at zero, and CSV files must not have a column named `time`.
 - `--trim-tail` removes intervals that end after the first worker finished (given by `FirstWorkerEnd` rows), because the remaining workers run with lower contention and their throughput may rise. The time is matched by columns in `--columns` (e.g., `impl` and `thread`), and the earliest one is used for repeated results.
@@ -264,6 +264,16 @@ cpp-benchmark-plot results.csv -o scalability \
   -y throughput -x thread --logx \
   --normalize thread=1 \
   --where skew=1.0
+```
+
+`--series-hline COL=VAL` draws results with a value of `-x` as a horizontal line of each series in its color and line style (without markers) instead of points on the x-axis (e.g., `max_retry=` draws results without the option as baselines of those with each `max_retry`). Each series with other results requires one baseline, and series only with baselines are not drawn. It supports only line plots and conflicts with `--normalize`.
+
+```bash
+# throughput over the maximum retries with lines of results without the option
+cpp-benchmark-plot results.csv -o fallback \
+  -y throughput -x max_retry --categorical-x \
+  --series-hline max_retry= \
+  --where impl!=std_mutex
 ```
 
 ### Sharing Legends among Figures
@@ -341,7 +351,7 @@ cpp-benchmark-plot --config figures.yaml --format svg
 
 ## Display Names
 
-A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, and hatches) among figures. Axis labels in this file override those of a profile.
+A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, and hatches) among figures. Series not in this file follow them in order of appearance (numbers in ascending order), and start from the first style if none of the series are in this file (e.g., `--series page_size`). Axis labels in this file override those of a profile.
 
 ```yaml
 series:
@@ -357,7 +367,7 @@ abbreviations:  # words replaced in axis labels longer than the axes
   throughput: thr.
 ```
 
-Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output (fix it by `--xlabel` or `--ylabel`). A warning is output if a label is still longer than the axes after that.
+Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output only for PDF figures (fix it by `--xlabel` or `--ylabel`), because labels are often wrapped in SVG figures with large fonts. A warning is output if a label is still longer than the axes after that.
 
 ## Figure Styles
 
@@ -365,7 +375,7 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 - `--font-size` changes the font size of labels (default: 16 pt for SVG and 8 pt for PDF), and those of ticks and legends are scaled in the same ratio and rounded to 0.5 pt (e.g., `--font-size 9` gives 8 pt ticks and legends). Annotations by `--annotate` are also scaled.
 - The default width is 10.5 cm for SVG figures (`--width slide`) and one column of ACM two-column formats for PDF figures (`--width acm`); use `--width ieee` or a length such as `--width 80mm`.
 - The height is `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width, or `--height`. The default size of SVG figures is thus 10.5 cm x 6 cm.
-- SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Units of y-axis labels are put on new lines to fit them into short axes; shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
+- SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Axis labels longer than the axes are abbreviated and wrapped onto two lines as in PDF figures (see [Display Names](#display-names)); shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off.
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
 - SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
 - Ticks are put at all x values (or percentiles), and those of numbers are thinned out if their labels overlap: the labels remain every two or more values (e.g., `0, 0.5, 1` among skew parameters in steps of 0.25, `5, 10, 15` for timelines in steps of 0.1 seconds, and `1, 4, 16` for the number of threads on a log2-scale x-axis), and the others become unlabeled minor ticks. A note is output to the standard error, and `--xtick-stride` fixes the stride to keep ticks consistent among figures. Labels of other values (e.g., names of implementations) are not thinned out, and a warning is output if they overlap.

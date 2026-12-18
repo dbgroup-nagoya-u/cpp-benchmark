@@ -132,6 +132,13 @@ IGNORED_COLUMNS = ["datetime"]
 # a prefix of condition values referring to other columns (e.g., `thread=$cpus`)
 COLUMN_REFERENCE = "$"
 
+# a condition value referring to another column, optionally multiplied and then divided by
+# positive integers and rounded down (e.g., `thread=$cpus*7/8` as `{divide_cpus: n}` of
+# cpp-benchmark-measure)
+REFERENCE_PATTERN = re.compile(
+    r"\$(?P<col>[^*/]+?)\s*(?:\*\s*(?P<factor>[1-9][0-9]*)\s*)?(?:/\s*(?P<divisor>[1-9][0-9]*))?"
+)
+
 # condition values selecting extreme values of columns among rows satisfying the other conditions
 EXTREMES = {"max()": "max", "min()": "min"}
 
@@ -163,9 +170,10 @@ DEFAULT_ASPECTS = {"svg": 6 / 10.5, "pdf": 0.5}  # 10.5 cm x 6 cm for SVG
 # default legend locations for each output format (slides share a legend output separately)
 DEFAULT_LEGENDS = {"svg": "none", "pdf": "top"}
 
-# output formats that put units of y-axis labels on new lines to fit them into short axes
-# (slides have large fonts in fixed figure sizes)
-UNIT_ON_NEW_LINE = {"svg"}
+# output formats that wrap labels longer than the axes without notes (slides have large fonts in
+# fixed figure sizes, so labels are often wrapped)
+QUIET_WRAPPING = {"svg"}
+
 
 # default axis labels of columns common to benchmarks (a profile, a label file, and CLI
 # options override them)
@@ -208,7 +216,7 @@ ERRORBAR_WIDTH_RATIO = 0.6
 XTICK_GAP_RATIO = 0.5
 
 # the maximum number of markers on each line of timelines (`-x time`), whose points are dense
-MAX_TIMELINE_MARKERS = 12
+MAX_TIMELINE_MARKERS = 6
 
 # the maximum number of unlabeled minor ticks between labeled ones on the x-axis, above which
 # minor ticks are omitted (e.g., timelines)
@@ -1014,13 +1022,24 @@ def condition_target(
             raise ValueError(f"'{col}' is not numeric for {value}: {cond}")
         return getattr(df[col], EXTREMES[value])()
     if value.startswith(COLUMN_REFERENCE):
-        other = value[len(COLUMN_REFERENCE) :]
+        match = REFERENCE_PATTERN.fullmatch(value)
+        if not match:
+            raise ValueError(
+                f"invalid reference in {cond}: {value} ($COL or $COL*N/M with positive integers)"
+            )
+        other = match["col"]
         if other not in df.columns:
             raise ValueError(f"unknown column in {cond}: {other} (columns: {list(df.columns)})")
+        scaled = match["factor"] or match["divisor"]
         if numeric and pd.api.types.is_numeric_dtype(df[other]):
+            if scaled:
+                factor, divisor = int(match["factor"] or 1), int(match["divisor"] or 1)
+                return (df[other] * factor // divisor).to_numpy()
             return df[other].to_numpy()
         if numeric:
             raise ValueError(f"'{col}' is numeric, but '{other}' is not: {cond}")
+        if scaled:
+            raise ValueError(f"'{col}' is not numeric for a scaled value: {cond}")
         return df[other].map(format_value).to_numpy()
     if numeric:
         if not is_number(value):
@@ -1072,7 +1091,9 @@ def apply_conditions(
 
     A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
     or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
-    `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`), or
+    `$COL`, which refers to the value of another column in each row (e.g., `thread=$cpus`),
+    `$COL*N/M` (or `$COL*N` and `$COL/M`), which multiplies it by `N` and then divides it by
+    `M` rounding down (e.g., `thread=$cpus*7/8`), or
     `max()`/`min()`, which is the maximum/minimum value of the column. An empty value matches
     empty cells (e.g., `retry=` for options omitted in some runs). Conditions with
     `max()`/`min()` are applied after the others, so that the extremes are those among rows
@@ -1203,6 +1224,25 @@ def reference_values(
     return result
 
 
+def split_series_baselines(
+    data: pd.DataFrame,
+    cond: str,
+    keys: list[str],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split aggregated results into those to plot and baselines of `--series-hline`.
+
+    Baselines are results with a value of the x-axis (e.g., `max_retry=` for those without the
+    option), which are drawn as horizontal lines of each series instead of points.
+    """
+    col, _, values = parse_condition(cond) or ("", "", [])  # validated by `parse_args`
+    mask = match_condition(data, col, "=", values, cond)
+    if not mask.any():
+        available = ", ".join(format_value(v) for v in data[col].unique())
+        raise ValueError(f"no rows match --series-hline {cond} (available: {available})")
+    # results with empty keys can be baselines, but have no positions to be drawn
+    return data[~mask].dropna(subset=keys), data[mask]
+
+
 ################################################################################
 # Plotting
 ################################################################################
@@ -1212,16 +1252,20 @@ def order_series(
     values: list[Any],
     labels: dict[Any, str],
 ) -> tuple[list[Any], list[int]]:
-    """Order series by the label file first and then by appearance.
+    """Order series by the label file first and then by appearance (numbers in ascending order).
 
     Styles are assigned by positions in the label file so that each series has the same
-    style among figures even if some series are absent.
+    style among figures even if some series are absent. Series not in the file follow them,
+    but start from the first style if none are in the file (e.g., `--series page_size`).
     """
     keys = [format_value(key) for key in labels]
     ordered = [v for key in keys for v in values if format_value(v) == key]
     others = [v for v in values if v not in ordered]
+    if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
+        others.sort()
+    offset = len(keys) if ordered else 0
     styles = [keys.index(format_value(v)) for v in ordered]
-    styles += list(range(len(keys), len(keys) + len(others)))
+    styles += list(range(offset, offset + len(others)))
     return ordered + others, styles
 
 
@@ -1343,9 +1387,8 @@ def y_label(
     unit: str,
     args: argparse.Namespace,
 ) -> str:
-    """Return a y-axis label of a metric with its unit (on a new line for some formats)."""
-    sep = "\n" if args.format in UNIT_ON_NEW_LINE else " "
-    return f"{name}{sep}[{unit}]"
+    """Return a y-axis label of a metric with its unit (wrapped later if it is too long)."""
+    return f"{name} [{unit}]"
 
 
 def relative_label(
@@ -1360,8 +1403,7 @@ def relative_label(
         base = display_name(values[0], series_labels)
     else:
         base = f"{axis_labels.get(col, col)} = {values[0] or 'none'}"
-    sep = "\n" if args.format in UNIT_ON_NEW_LINE else " "
-    return f"{name}{sep}(vs. {base})"
+    return f"{name} (vs. {base})"
 
 
 def errorbar_width() -> float:
@@ -1407,6 +1449,30 @@ def draw_reference_lines(
         ax.axvline(x, **style)
     for y in ys:
         ax.axhline(y, **style)
+
+
+def draw_series_hline(
+    ax: Any,
+    baseline: pd.DataFrame,
+    style: int,
+    args: argparse.Namespace,
+) -> None:
+    """Draw a horizontal line of a series at its baseline (`--series-hline`).
+
+    The line has the color and the line style of the series without markers, and is drawn
+    under lines of results like reference lines.
+    """
+    if len(baseline) != 1:
+        raise ValueError(
+            f"a series requires a baseline of --series-hline {args.series_hline} "
+            f"(found {len(baseline)})"
+        )
+    ax.axhline(
+        baseline["y"].iloc[0],
+        color=COLORS[style % len(COLORS)],
+        linestyle=LINESTYLES[style % len(LINESTYLES)],
+        zorder=REFERENCE_LINE_ZORDER,
+    )
 
 
 def categorical_position(
@@ -1823,11 +1889,12 @@ def fit_labels(
     for name, label, vertical in overflowing:
         if rewrap_label(fig, label, vertical):
             laid_out = False
-            print(
-                f"NOTE: the {name}-axis label is wrapped in {args.output} (fix it by "
-                f"--{name}label)",
-                file=sys.stderr,
-            )
+            if args.format not in QUIET_WRAPPING:
+                print(
+                    f"NOTE: the {name}-axis label is wrapped in {args.output} (fix it by "
+                    f"--{name}label)",
+                    file=sys.stderr,
+                )
         if overflowing_label(fig, ax, label, vertical):
             print(
                 f"WARNING: the {name}-axis label is longer than the axes in {args.output}; "
@@ -1867,19 +1934,33 @@ def save_figure(
         # output only a legend in one row to share it among figures
         plt.close(fig)
         fig = plt.figure(layout="none")
-        fig.legend(handles, texts, loc="center", ncol=args.legend_ncol or len(handles))
+        fig.legend(
+            handles,
+            texts,
+            loc="center",
+            ncol=args.legend_ncol or len(handles),
+            title=args.legend_title or None,
+        )
         bbox = "tight"  # crop the figure to the legend
     elif args.series is not None and args.legend != "none":
+        title = args.legend_title or None
         if args.legend == "top":
             ncol = args.legend_ncol or min(series_count, 4)
             if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
                 # put the legend in the figure to keep the figure size
-                fig.legend(handles, texts, loc="outside upper center", ncol=ncol)
+                fig.legend(handles, texts, loc="outside upper center", ncol=ncol, title=title)
             else:
-                fig.legend(handles, texts, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=ncol)
+                fig.legend(
+                    handles,
+                    texts,
+                    loc="lower center",
+                    bbox_to_anchor=(0.5, 1.0),
+                    ncol=ncol,
+                    title=title,
+                )
                 fig.tight_layout(pad=0.1)
         else:
-            ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1)
+            ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1, title=title)
     if not args.legend_only:
         fit()  # after the legend, which may shrink the axes
 
@@ -1901,6 +1982,12 @@ def plot(
     """
     fig, ax = new_figure(args)
     series_labels = labels.get("series", {})
+    baselines = None
+    if args.series_hline is not None:
+        keys = [args.x] + ([args.series] if args.series is not None else [])
+        data, baselines = split_series_baselines(data, args.series_hline, keys)
+        if data.empty:
+            raise ValueError(f"no results other than --series-hline {args.series_hline}")
     data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
 
     # scale values by a unit (relative values of `--normalize` have no units)
@@ -1909,6 +1996,10 @@ def plot(
         factor, unit = choose_unit(y.unit, data["y"].max(), args.yunit)
     for col in ["y", "std", "min", "max"]:
         data[col] = data[col] / factor
+    if baselines is not None:
+        if args.series is None:
+            baselines = baselines.assign(_series="")
+        baselines = baselines.assign(y=baselines["y"] / factor)
 
     # place x values on numeric or categorical positions
     is_dist = args.x == PERCENTILE
@@ -1996,9 +2087,13 @@ def plot(
         else:
             style = line_style(k)
             if args.x == TIME:
-                # thin markers out on dense timelines (lines and markers show series)
-                style["markevery"] = max(1, math.ceil(len(x_values) / MAX_TIMELINE_MARKERS))
+                # thin markers out on dense timelines (lines and markers show series), shifting
+                # them among series so as not to overlap
+                step = max(1, math.ceil(len(x_values) / MAX_TIMELINE_MARKERS))
+                style["markevery"] = (i * step // len(series_values), step)
             ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
+            if baselines is not None:
+                draw_series_hline(ax, baselines[baselines[series_col] == s], k, args)
 
     # axes
     logx = log_base(args.logx, 2)
@@ -2214,8 +2309,9 @@ def build_parser(
         metavar="COL=VAL[,VAL...]",
         help="conditions: COL=VAL[,VAL...] (any of the values), COL!=VAL[,VAL...] (none of them), "
         "or comparisons of numeric columns (COL<VAL, COL<=VAL, COL>VAL, and COL>=VAL), whose "
-        "values may be $COL (the value of another column) or max()/min() (the maximum/minimum "
-        "value among rows satisfying the other conditions)",
+        "values may be $COL (the value of another column), $COL*N/M (the value multiplied by N "
+        "and divided by M rounding down), or max()/min() (the maximum/minimum value among rows "
+        "satisfying the other conditions)",
     )
     parser.add_argument(
         "--columns",
@@ -2329,6 +2425,13 @@ def build_parser(
         metavar="Y",
         help="draw horizontal reference lines at y values in the unit of the y-axis or $COL",
     )
+    parser.add_argument(
+        "--series-hline",
+        metavar="COL=VAL",
+        help="draw a horizontal line of each series at the result with a value of -x (e.g., "
+        "max_retry= for results without the option) in the color and the line style of the "
+        "series, instead of a point on the x-axis (only for line plots)",
+    )
     parser.add_argument("--xlabel", help="a label of the x-axis")
     parser.add_argument("--ylabel", help="a label of the y-axis (including units)")
     parser.add_argument(
@@ -2337,6 +2440,11 @@ def build_parser(
         f"(default: {', '.join(f'{v} for {k}' for k, v in DEFAULT_LEGENDS.items())})",
     )
     parser.add_argument("--legend-ncol", type=int, help="the number of legend columns")
+    parser.add_argument(
+        "--legend-title",
+        help="a title of the legend (default: the axis label of --series if it is not the "
+        "default one, e.g., 'Page size [bytes]' for --series page_size; '' for none)",
+    )
     parser.add_argument(
         "--legend-only",
         action="store_true",
@@ -2434,6 +2542,19 @@ def parse_args(
             parser.error("--normalize requires a column of -x or --series")
         if args.yunit is not None:
             parser.error("--normalize conflicts with --yunit (relative values have no units)")
+    if args.series_hline is not None:
+        cond = parse_condition(args.series_hline)
+        if cond is None or cond[1] != "=" or len(cond[2]) != 1:
+            parser.error(
+                "--series-hline requires COL=VAL (e.g., max_retry= for empty values): "
+                f"{args.series_hline}"
+            )
+        if args.along is not None or args.kind != "line":
+            parser.error("--series-hline supports only line plots without --along")
+        if cond[0] != args.x or args.x in (PERCENTILE, TIME):
+            parser.error("--series-hline requires a column of -x")
+        if args.normalize is not None:
+            parser.error("--series-hline conflicts with --normalize")
     if args.categorical_x:
         if args.logx is not None:
             parser.error("--categorical-x conflicts with --logx")
@@ -2536,6 +2657,9 @@ def output_figure(
     if labels_key not in cache:
         cache[labels_key] = load_labels(args.labels, profile)
     labels = cache[labels_key]
+    if args.legend_title is None and args.series not in (None, profile.series):
+        # series other than competitors have no meanings without a title (e.g., page sizes)
+        args.legend_title = labels["axis"].get(args.series, args.series)
 
     cache_key = ("csv", tuple(args.csv), tuple(args.columns or []))
     if cache_key not in cache:
@@ -2545,7 +2669,9 @@ def output_figure(
         y = parse_metric_spec(args.y, args.x, args.kind, op_as_key, profile)
         keys = [args.x, *series] + ([PERCENTILE] if args.kind == "box" else [])
         filtered = filter_data(df, y, keys, args)
-        data = aggregate(filtered, keys, args.agg, dropna=args.normalize is None)
+        # results with empty keys can be baselines of `--normalize` or `--series-hline`
+        dropna = args.normalize is None and args.series_hline is None
+        data = aggregate(filtered, keys, args.agg, dropna=dropna)
         if args.normalize is not None:
             # results with empty keys can be baselines, but have no positions to be drawn
             data = normalize(data, args.normalize, keys).dropna(subset=keys)
