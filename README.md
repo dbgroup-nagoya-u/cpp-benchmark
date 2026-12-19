@@ -12,6 +12,7 @@
     - [Preventing Compiler Optimizations](#preventing-compiler-optimizations)
     - [Outputting Additional Metrics](#outputting-additional-metrics)
     - [Outputting Timelines](#outputting-timelines)
+    - [Outputting Memory Timelines](#outputting-memory-timelines)
     - [Excluding Warm-up Phases](#excluding-warm-up-phases)
     - [Pinning Worker Threads](#pinning-worker-threads)
     - [Executing Operations in Parallel without Measurement](#executing-operations-in-parallel-without-measurement)
@@ -197,6 +198,37 @@ FirstWorkerEnd,Total,Time,10.001
 - The time when the first worker finished (i.e., ran out of operations or stopped by a timeout) is also output in seconds from the start of measurement. After that, the remaining workers run with lower contention, so throughput may rise at the end of timelines (see `Termination` in [Definitions of Measured Values](#definitions-of-measured-values)). Workers without operations are ignored.
 - Timelines in CSV format can be plotted over time by [`tools/plot`](tools/plot) with `-x time` (and results for each phase with `-x phase`), where `--trim-tail` removes intervals after the first worker finished.
 - Each worker keeps stopwatches (about 16 KiB each) for each operation type and interval, so memory usage grows with the length of benchmarks (e.g., about 100 MiB per worker for 11 operation types and 600 intervals).
+
+### Outputting Memory Timelines
+
+`Builder::SetMemoryBaseline` outputs memory usage of a benchmark target for each interval of timelines, which is useful for observing its growth during a benchmark (e.g., in workloads with inserts). Read the resident set size (RSS) of the process by `dbgroup::benchmark::ReadMemoryUsage` (declared in `dbgroup/benchmark/utility.hpp`) before constructing a target, and give it as a baseline to exclude memory used before the construction (e.g., datasets and operations).
+
+```cpp
+const auto baseline = ::dbgroup::benchmark::ReadMemoryUsage();  // before construction
+Target target{};
+target.Construct(...);  // e.g., loading records in bulk
+
+Builder builder{target, "Target", op_engine};
+builder.SetTimelineInterval(std::chrono::milliseconds{100});  // required
+builder.SetMemoryBaseline(baseline);
+builder.Build()->Run();
+```
+
+```text
+Memory Timeline [byte]:
+     0.000 s:     1,610,612,736
+     0.100 s:     1,611,137,024
+  ...
+```
+
+```csv
+MemoryTimeline,RSS,0.000,1610612736
+MemoryTimeline,RSS,0.100,1611137024
+```
+
+- The main thread reads the RSS at the start of measurement and the end of each interval until all the workers finish or the timeout, and outputs it in bytes after subtracting the baseline and the stopwatches allocated by workers for each interval (see above). The third column in CSV format is the time in seconds from the start of measurement.
+- Values are approximate: the RSS includes memory allocated by workers other than stopwatches (e.g., their stacks and thread-local data of targets) and that kept by allocators for reuse. To reduce the latter, both `ReadMemoryUsage` and the benchmarker before measurement return freed memory to the OS if possible (i.e., `malloc_trim` with glibc), so that temporary memory for the construction is excluded. Values may be negative if memory used before the construction is released.
+- `Builder::Build` throws `std::invalid_argument` if timelines are disabled. On platforms without `/proc/self/statm` (e.g., macOS), the RSS is regarded as zero.
 
 ### Excluding Warm-up Phases
 

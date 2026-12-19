@@ -31,6 +31,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <random>
 #include <ranges>
 #include <stdexcept>
@@ -48,6 +49,7 @@
 #include <dbgroup/thread/affinity.hpp>
 
 // local sources
+#include "dbgroup/benchmark/component/memory.hpp"
 #include "dbgroup/benchmark/component/numeric_locale.hpp"
 #include "dbgroup/benchmark/component/worker.hpp"
 #include "dbgroup/benchmark/utility.hpp"
@@ -71,6 +73,7 @@ class Benchmarker
   using Worker = component::Worker<Target, OperationEngine>;
   using StopWatches = typename Worker::StopWatches;
   using WorkerResult = typename Worker::Result;
+  using Segment = typename Worker::Segment;
   using Clock_t = StopWatch::Clock_t;
   using AffinityPolicy = ::dbgroup::thread::AffinityPolicy;
 
@@ -126,6 +129,8 @@ class Benchmarker
      * @throws std::invalid_argument if the interval of timelines is negative.
      * @throws std::invalid_argument if warm-up phases are given but `OPIter`
      * does not have `GetPhase`.
+     * @throws std::invalid_argument if a memory baseline is given but
+     * timelines are disabled.
      */
     [[nodiscard]]
     auto
@@ -141,9 +146,13 @@ class Benchmarker
       if (warm_up_phase_num_ > 0 && !PhasedOPIter<typename OperationEngine::OPIter>) {
         throw std::invalid_argument{"Warm-up phases require OPIter::GetPhase."};
       }
-      return std::unique_ptr<Benchmarker>{new Benchmarker{
-          target_, target_name_, op_engine_, thread_num_, target_latency_, timeout_in_sec_,
-          rand_seed_, affinity_, timeline_interval_, warm_up_phase_num_, output_as_csv_, metrics_}};
+      if (memory_baseline_ && timeline_interval_.count() == 0) {
+        throw std::invalid_argument{"Memory timelines require a positive timeline interval."};
+      }
+      return std::unique_ptr<Benchmarker>{
+          new Benchmarker{target_, target_name_, op_engine_, thread_num_, target_latency_,
+                          timeout_in_sec_, rand_seed_, affinity_, timeline_interval_,
+                          memory_baseline_, warm_up_phase_num_, output_as_csv_, metrics_}};
     }
 
     /**
@@ -242,6 +251,30 @@ class Benchmarker
     }
 
     /**
+     * @brief Output memory usage for each interval of timelines.
+     *
+     * The main thread reads the resident set size (RSS) of this process at the
+     * start of measurement and the end of each interval, and outputs it after
+     * subtracting a given baseline and the memory of stopwatches allocated by
+     * workers for each interval. Before measurement, freed memory is returned
+     * to the OS if possible (i.e., `malloc_trim` with glibc), so that the RSS
+     * excludes memory released during the construction of a target.
+     *
+     * @param baseline The RSS before constructing a target, which is given by
+     * `ReadMemoryUsage`.
+     * @return Oneself.
+     * @note This requires timelines (i.e., `SetTimelineInterval`).
+     */
+    constexpr auto
+    SetMemoryBaseline(                     //
+        const uint64_t baseline) noexcept  //
+        -> Builder&
+    {
+      memory_baseline_ = baseline;
+      return *this;
+    }
+
+    /**
      * @brief Exclude warm-up phases from overall results.
      *
      * Phases [0, `phase_num`) given by `OPIter::GetPhase` are regarded as
@@ -334,6 +367,10 @@ class Benchmarker
     /// @brief The length of intervals for timelines (disabled if zero).
     std::chrono::milliseconds timeline_interval_{};
 
+    /// @brief The RSS before constructing a target (memory timelines are
+    /// disabled if empty).
+    std::optional<uint64_t> memory_baseline_{};
+
     /// @brief The number of warm-up phases.
     size_t warm_up_phase_num_{};
 
@@ -386,6 +423,7 @@ class Benchmarker
     is_running_.store(true, kRelaxed);
     ready_for_benchmarking_.store(false, kRelaxed);
     worker_cnt_.store(0, kRelaxed);
+    segment_cnt_.store(0, kRelaxed);
 
     std::exception_ptr err{};
     auto keep_first_error = [&]() {
@@ -434,11 +472,14 @@ class Benchmarker
     std::vector<WorkerResult> results{};
     results.reserve(thread_num_);
 
+    auto memory_timeline = StartMemoryTimeline();
+
     Log("...Run workers.");
     start_time_ = Clock_t::now();  // published to workers with the flag below
     ready_for_benchmarking_.store(true, kRelease);
     const auto wake_up = start_time_ + timeout_in_sec_;
 
+    SampleMemoryUsage(result_futures, wake_up, memory_timeline);
     for (auto& future : result_futures) {
       const auto status = future.wait_until(wake_up);
       if (status != std::future_status::ready && is_running_.load(kRelaxed)) {
@@ -498,6 +539,7 @@ class Benchmarker
       LogThroughputTimeline(timeline, ends, first_end);
       LogLatencyTimeline(timeline, ends);
     }
+    LogMemoryTimeline(memory_timeline);
     LogMetrics(measurements);
     Log("\n*** FINISH ***\n");
   }
@@ -533,6 +575,18 @@ class Benchmarker
   };
 
   /**
+   * @brief Memory usage at a time during measurement.
+   */
+  struct MemorySample {
+    /// @brief Seconds from the start of measurement.
+    double time{};
+
+    /// @brief The RSS without the baseline and stopwatches of workers, which
+    /// may be negative if memory used before the construction is released.
+    int64_t bytes{};
+  };
+
+  /**
    * @brief An additional metric registered by a builder.
    */
   struct Metric {
@@ -562,6 +616,8 @@ class Benchmarker
    * @param rand_seed A base random seed.
    * @param affinity An affinity policy for pinning worker threads.
    * @param timeline_interval The length of intervals for timelines.
+   * @param memory_baseline The RSS before constructing a target (memory
+   * timelines are disabled if empty).
    * @param warm_up_phase_num The number of warm-up phases.
    * @param output_as_csv A flag to output benchmarking results as CSV or TEXT.
    * @param metrics Additional metrics.
@@ -576,6 +632,7 @@ class Benchmarker
       const size_t rand_seed,
       const AffinityPolicy affinity,
       const std::chrono::milliseconds timeline_interval,
+      const std::optional<uint64_t> memory_baseline,
       const size_t warm_up_phase_num,
       const bool output_as_csv,
       std::vector<Metric> metrics)
@@ -588,6 +645,7 @@ class Benchmarker
       , timeout_in_sec_{timeout_in_sec}
       , affinity_{affinity}
       , timeline_interval_{timeline_interval}
+      , memory_baseline_{memory_baseline}
       , warm_up_phase_num_{warm_up_phase_num}
       , output_as_csv_{output_as_csv}
       , metrics_{std::move(metrics)}
@@ -658,7 +716,8 @@ class Benchmarker
         // pin this thread before preparation for NUMA-local allocation
         ::dbgroup::thread::PinCurrentThread(placement[thread_id % placement.size()]);
       }
-      Worker worker{target_, op_engine_, is_running_, thread_id, rand_seed};
+      auto* segment_cnt = memory_baseline_ ? &segment_cnt_ : nullptr;
+      Worker worker{target_, op_engine_, is_running_, thread_id, rand_seed, segment_cnt};
       worker_cnt_.fetch_add(1, kRelease);
       is_counted = true;
       while (!ready_for_benchmarking_.load(kAcquire)) {
@@ -679,6 +738,68 @@ class Benchmarker
     while (ready_for_benchmarking_.load(kAcquire)) {
       // the measurement has finished, so wait the main thread
       std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+  }
+
+  /**
+   * @return The RSS without the baseline and stopwatches allocated by workers.
+   */
+  [[nodiscard]]
+  auto
+  ReadNetMemoryUsage() const  //
+      -> int64_t
+  {
+    const auto rss = static_cast<int64_t>(component::ReadResidentSize());
+    const auto stopwatches = static_cast<int64_t>(segment_cnt_.load(kRelaxed) * sizeof(Segment));
+    return rss - static_cast<int64_t>(memory_baseline_.value_or(0)) - stopwatches;
+  }
+
+  /**
+   * @brief Return freed memory to the OS and read memory usage at the start of
+   * measurement if memory timelines are enabled.
+   *
+   * @return Memory usage at the start (empty if memory timelines are disabled).
+   */
+  [[nodiscard]]
+  auto
+  StartMemoryTimeline() const  //
+      -> std::vector<MemorySample>
+  {
+    if (!memory_baseline_) return {};
+
+    component::ReleaseFreeMemory();
+    return {MemorySample{0.0, ReadNetMemoryUsage()}};
+  }
+
+  /**
+   * @brief Read memory usage at the end of each interval until all the workers
+   * finish or the timeout if memory timelines are enabled.
+   *
+   * @param futures Results of workers.
+   * @param wake_up The time of the timeout.
+   * @param samples Memory usage to which samples are appended.
+   */
+  void
+  SampleMemoryUsage(  //
+      const std::vector<std::future<WorkerResult>>& futures,
+      const Clock_t::time_point wake_up,
+      std::vector<MemorySample>& samples) const
+  {
+    if (!memory_baseline_) return;
+
+    using Sec = std::chrono::duration<double>;
+    auto finished = [&futures] {
+      return std::ranges::all_of(futures, [](const auto& f) {
+        return f.wait_for(std::chrono::seconds{0}) == std::future_status::ready;
+      });
+    };
+
+    for (auto next = start_time_ + timeline_interval_; next <= wake_up;
+         next += timeline_interval_) {
+      std::this_thread::sleep_until(next);
+      if (finished()) break;
+      const auto time = std::chrono::duration_cast<Sec>(next - start_time_).count();
+      samples.emplace_back(time, ReadNetMemoryUsage());
     }
   }
 
@@ -1028,6 +1149,29 @@ class Benchmarker
   }
 
   /**
+   * @brief Output memory usage for each interval to stdout if memory timelines
+   * are enabled.
+   *
+   * @param samples Memory usage at the start and the end of each interval.
+   */
+  void
+  LogMemoryTimeline(  //
+      const std::vector<MemorySample>& samples) const
+  {
+    if (!memory_baseline_) return;
+
+    Log("");
+    Log("Memory Timeline [byte]:");
+    for (const auto& [time, bytes] : samples) {
+      if (output_as_csv_) {
+        Print("MemoryTimeline,RSS,{:.3f},{}\n", time, bytes);
+      } else {
+        Print("  {:8.3f} s: {:17L}\n", time, bytes);
+      }
+    }
+  }
+
+  /**
    * @brief Output measurements of additional metrics to stdout.
    *
    * @param measurements Measurements of each metric.
@@ -1135,6 +1279,10 @@ class Benchmarker
   /// @brief The number of benchmark-ready workers.
   std::atomic_size_t worker_cnt_{};
 
+  /// @brief The number of segments allocated by workers (counted only for
+  /// memory timelines).
+  std::atomic_size_t segment_cnt_{};
+
   /// @brief A flag for waking up worker threads.
   std::atomic_bool ready_for_benchmarking_{};
 
@@ -1149,6 +1297,10 @@ class Benchmarker
 
   /// @brief The length of intervals for timelines (disabled if zero).
   const std::chrono::nanoseconds timeline_interval_{};
+
+  /// @brief The RSS before constructing a target (memory timelines are
+  /// disabled if empty).
+  const std::optional<uint64_t> memory_baseline_{};
 
   /// @brief The number of warm-up phases.
   const size_t warm_up_phase_num_{};

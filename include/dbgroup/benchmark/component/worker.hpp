@@ -99,18 +99,25 @@ class Worker
    * @param target A reference to a target implementation.
    * @param operations Operation data to be performed by this worker.
    * @param is_running A flag for monitoring benchmarker's status.
+   * @param thread_id A unique thread ID.
+   * @param rand_seed A random seed.
+   * @param segment_cnt A counter of segments allocated by workers (ignored if
+   * null), which is shared among workers for estimating their memory usage.
    */
   Worker(  //
       Target& target,
       OperationEngine& ops_engine,
       const std::atomic_bool& is_running,
       const size_t thread_id,
-      const size_t rand_seed)
+      const size_t rand_seed,
+      std::atomic_size_t* segment_cnt = nullptr)
       : is_running_{is_running}
       , target_{target}
       , op_engine_{ops_engine}
       , iter_{op_engine_.GetOPIter(thread_id, rand_seed)}
+      , segment_cnt_{segment_cnt}
   {
+    CountSegment();  // the first segment
     target_.SetUpForWorker();
   }
 
@@ -218,6 +225,7 @@ class Worker
   {
     while (result_.end >= next_boundary_) {
       result_.segments.emplace_back(++interval_id_, phase_);
+      CountSegment();
       next_boundary_ += interval_;
     }
     return &result_.segments.back().sws;
@@ -237,8 +245,20 @@ class Worker
       last.phase = phase_;  // reuse an empty segment
     } else {
       result_.segments.emplace_back(interval_id_, phase_);
+      CountSegment();
     }
     return &result_.segments.back().sws;
+  }
+
+  /**
+   * @brief Count a new segment if a counter is given.
+   */
+  void
+  CountSegment() noexcept
+  {
+    if (segment_cnt_) {
+      segment_cnt_->fetch_add(1, kRelaxed);
+    }
   }
 
   /*##########################################################################*
@@ -271,6 +291,9 @@ class Worker
 
   /// @brief The end of the current interval.
   Clock_t::time_point next_boundary_{Clock_t::time_point::max()};
+
+  /// @brief A counter of segments shared among workers (null if not counted).
+  std::atomic_size_t* segment_cnt_{};
 };
 
 }  // namespace dbgroup::benchmark::component
