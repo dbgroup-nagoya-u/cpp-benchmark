@@ -1663,9 +1663,11 @@ class XTicks:
 
         Evenly spaced x values keep multiples of the interval of labels if any (e.g., 0, 0.5, 1
         rather than 0.25, 0.75). Otherwise, more ticks are preferred and then shorter labels
-        (e.g., 1, 4, 16, 64 rather than 2, 8, 32).
+        (e.g., 1, 4, 16, 64 rather than 2, 8, 32). Only one tick is kept if `stride` is not less
+        than the number of ticks.
         """
-        candidates = [list(range(o, len(self.positions), stride)) for o in range(stride)]
+        count = len(self.positions)
+        candidates = [list(range(o, count, stride)) for o in range(min(stride, count))]
         step = self.step()
         if step is not None and self.values is not None:
             interval = stride * step
