@@ -53,12 +53,13 @@ Each row of input CSV files ends with four columns output by cpp-benchmark with 
 | `Latency`                     | an operation (e.g., `Read`) or `Total` | a quantile (e.g., `0.99`)     | ns      |
 | `ThroughputTimeline`          | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ops/s   |
 | `LatencyTimeline(<quantile>)` | an operation (e.g., `Read`) or `Total` | the end of an interval [s]    | ns      |
+| `MemoryTimeline`              | `RSS`                                  | the time of a sample [s]      | byte    |
 | `FirstWorkerEnd`              | `Total`                                | `Time`                        | s       |
 | `PhaseThroughput`             | an operation (e.g., `Read`) or `Total` | the ID of a phase             | ops/s   |
 | `PhaseLatency(<quantile>)`    | an operation (e.g., `Read`) or `Total` | the ID of a phase             | ns      |
 | others                        | given by `Builder::AddMetric`          | given by `Builder::AddMetric` | any     |
 
-Rows of timelines are output with `Builder::SetTimelineInterval`, and those of phases with `OPIter::GetPhase`; they are plotted with `-x time` and `-x phase`, respectively (see [Timelines and Phases](#timelines-and-phases)).
+Rows of timelines are output with `Builder::SetTimelineInterval` (`MemoryTimeline` also with `Builder::SetMemoryBaseline`), and those of phases with `OPIter::GetPhase`; they are plotted with `-x time` and `-x phase`, respectively (see [Timelines and Phases](#timelines-and-phases)).
 
 Additional metrics output by `Builder::AddMetric` (e.g., memory usage) can be plotted by defining them in a profile (see below).
 
@@ -123,6 +124,7 @@ Metrics for `-y`:
 - `latency[:OP]:QUANTILE`: latency at a quantile (e.g., `latency:0.999`).
 - `latency[:OP]`: latency distribution with `-x percentile` or `--kind box`.
 - `throughput[:OP]` and `latency[:OP]:QUANTILE` with `-x time` or `-x phase`: timelines or results of each phase (see [Timelines and Phases](#timelines-and-phases)).
+- `rss` with `-x time`: memory usage over time (see [Timelines and Phases](#timelines-and-phases)).
 - Metrics defined by a profile (e.g., `memory[:Used|Allocated]`).
 
 Figures are output as SVG files by default; use `--format pdf` for PDF files. The extension of the format is appended to `-o` unless it already has one (e.g., `-o throughput` gives `throughput.svg`), and an output path with the extension of another format is reported as an error.
@@ -225,6 +227,18 @@ cpp-benchmark-plot results.csv -o throughput_time_trimmed \
   -y throughput -x time --trim-tail \
   --where thread=8 skew=1.0
 ```
+
+Memory usage (measured with `Builder::SetMemoryBaseline` or `--memory_timeline` of cpp-benchmark) is plotted over time by `-y rss -x time`. Its rows have samples at the start of measurement (i.e., zero seconds) and the end of each interval, and `--trim-tail` also applies to them.
+
+```bash
+# memory usage of each implementation over time
+cpp-benchmark-plot results.csv -o memory_time \
+  -y rss -x time \
+  --where thread=8 skew=1.0
+```
+
+- `rss` takes neither operations nor stats, and is available only with `-x time`. Profiles cannot define metrics named `rss` (or `latency`).
+- Values are memory usage without a baseline given by benchmarks, so they may be negative (e.g., when memory used before constructing a target is released). The y-axis starts at zero unless some values are negative, and units are chosen by the largest absolute value.
 
 Results of each phase (output if `OPIter` has `GetPhase`) are plotted by `-x phase`, a pseudo column of the ID of each phase, in the same way as timelines. They support line and bar plots, and CSV files must not have a column named `phase`.
 

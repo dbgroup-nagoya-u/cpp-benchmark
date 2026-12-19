@@ -43,6 +43,10 @@ Examples (with columns `impl,thread,skew` prepended):
   %(prog)s results.csv --columns impl,thread,skew -y throughput -x time \
     --where thread=8 skew=1.0 -o fig
 
+  # memory usage over time (with `Builder::SetMemoryBaseline`)
+  %(prog)s results.csv --columns impl,thread,skew -y rss -x time \
+    --where thread=8 skew=1.0 -o fig
+
   # throughput of each phase (with `OPIter::GetPhase`)
   %(prog)s results.csv --columns impl,thread,skew -y throughput -x phase --kind bar \
     --where thread=8 skew=1.0 -o fig
@@ -150,6 +154,9 @@ KEY_OPERATORS = ("!=", "<", "<=", ">", ">=")
 
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
+
+# a metric name of memory usage in timelines, which is built in like latency (`-y rss`)
+RSS = "RSS"
 
 
 # formats of output files (the first one is the default)
@@ -512,6 +519,8 @@ class Split:
     latency_pattern: str  # a regular expression of the `metric` column for latency
     kinds: tuple[str, ...]  # supported plot types
     source: str  # an API of cpp-benchmark to output the results
+    memory: str | None = None  # a value in the `metric` column for memory usage if any
+    memory_source: str | None = None  # an API of cpp-benchmark to output memory usage
 
 
 # results split by intervals (`-x time`) or phases (`-x phase`)
@@ -522,6 +531,8 @@ SPLITS = {
         r"LatencyTimeline\((.*)\)",
         ("line",),
         "Builder::SetTimelineInterval",
+        "MemoryTimeline",
+        "Builder::SetMemoryBaseline",
     ),
     PHASE: Split(
         "results of each phase",
@@ -550,8 +561,8 @@ class Profile:
 
     def __post_init__(self) -> None:
         keys = [m.key for m in self.all_metrics()]
-        if len(set(keys)) != len(keys) or LATENCY.lower() in keys:
-            raise ValueError(f"metrics have duplicate names: {keys} (and latency)")
+        if len(set(keys)) != len(keys) or {LATENCY.lower(), RSS.lower()} & set(keys):
+            raise ValueError(f"metrics have duplicate names: {keys} (and latency/rss)")
         counts = [len(prefix) for prefix in self.column_prefixes]
         if len(set(counts)) != len(counts) or 0 in counts:
             raise ValueError("layouts of prepended columns must differ in the number of columns")
@@ -594,7 +605,7 @@ def metric_help(
         "latency[:OP]:QUANTILE",
         "latency[:OP] (with -x percentile or --kind box)",
     ]
-    choices = [simple[0], *latency, *simple[1:]]
+    choices = [simple[0], *latency, f"{RSS.lower()} (with -x {TIME})", *simple[1:]]
     defaults = "".join(
         f", {m.default_op} for {m.key}" for m in profile.all_metrics() if m.default_op != "Total"
     )
@@ -690,7 +701,15 @@ def parse_metric_spec(
         label = latency_label(op, quantile)
         return MetricSpec(LATENCY, op, quantile, "time", label, split=x if split else None)
 
-    names = [*metrics, LATENCY.lower()]
+    if name == RSS.lower():
+        if split is None or split.memory is None:
+            raise ValueError(f"{name} in {option} requires -x {TIME}")
+        if parts:
+            raise ValueError(f"do not specify an operation or a stat in {option}: {spec}")
+        op = resolve_op(None, RSS)
+        return MetricSpec(RSS, op, None, "bytes", "Memory usage", split=x)
+
+    names = [*metrics, LATENCY.lower(), RSS.lower()]
     raise ValueError(f"unknown metric in {option}: {name} (use {or_list(names)})")
 
 
@@ -943,6 +962,7 @@ def select_split(
     """Select rows of split results with intervals or phases in the pseudo column."""
     assert y.split is not None
     split = SPLITS[y.split]
+    source = split.source
     if y.split in df.columns:
         raise ValueError(f"a column '{y.split}' conflicts with the pseudo column for {split.name}")
     if y.metric == LATENCY:
@@ -951,6 +971,9 @@ def select_split(
         )
         mask = np.isclose(quantiles.fillna(-1.0), float(y.stat))
         name = f"{LATENCY} at the {y.stat} quantile"
+    elif y.metric == RSS:
+        mask = (df["metric"] == split.memory).to_numpy()
+        name, source = "memory usage", split.memory_source
     else:
         mask = (df["metric"] == split.throughput).to_numpy()
         name = y.metric
@@ -959,8 +982,7 @@ def select_split(
     df = df[mask]
     if df.empty:
         raise ValueError(
-            f"no {split.name} of {name} with op={y.op or 'any'} (measure them with "
-            f"`{split.source}`)"
+            f"no {split.name} of {name} with op={y.op or 'any'} (measure them with `{source}`)"
         )
     df = df.assign(**{y.split: pd.to_numeric(df["stat"], errors="coerce")})
     return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
@@ -1534,10 +1556,13 @@ def set_limits(
     logx: float | None,
     logy: float | None,
     zero_x: bool,
+    zero_y: bool = True,
 ) -> None:
     """Set scales and limits of axes (the minimum is zero for linear axes by default).
 
-    `logx` and `logy` are bases of log-scale axes, or None for linear axes.
+    `logx` and `logy` are bases of log-scale axes, or None for linear axes. `zero_x` and
+    `zero_y` fix the minimum of linear axes to zero unless `--xmin` or `--ymin` is given
+    (e.g., `zero_y` is false for negative values of memory usage).
 
     Log-scale axes have labels only at powers of their bases (e.g., 10^0 and 10^1) and
     unlabeled minor ticks (with light grid lines) between them to show log scales; see also
@@ -1554,7 +1579,7 @@ def set_limits(
     if logy is not None:
         ax.set_yscale("log", base=logy)
         ax.yaxis.set_minor_formatter(NullFormatter())
-    elif args.ymin is None:
+    elif zero_y and args.ymin is None:
         ax.set_ylim(bottom=0)
     if args.ymin is not None or args.ymax is not None:
         ax.set_ylim(args.ymin, args.ymax)
@@ -1995,7 +2020,7 @@ def plot(
     # scale values by a unit (relative values of `--normalize` have no units)
     factor, unit = 1.0, None
     if args.normalize is None:
-        factor, unit = choose_unit(y.unit, data["y"].max(), args.yunit)
+        factor, unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
     for col in ["y", "std", "min", "max"]:
         data[col] = data[col] / factor
     if baselines is not None:
@@ -2103,7 +2128,8 @@ def plot(
         logy = 10.0 if is_dist or is_box else None
     else:
         logy = log_base(args.logy, 10)
-    set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
+    zero_y = not (data["y"] < 0).any()  # e.g., memory usage below baselines
+    set_limits(ax, args, logx, logy, zero_x=args.x == TIME, zero_y=zero_y)
     # ticks at x values, which are thinned out if their labels overlap (see `fit_figure`)
     if nines:
         # P50, P90, P99, ... within the range of the given percentiles
@@ -2190,7 +2216,7 @@ def plot_parametric(
     # scale values by units
     x_cols, y_cols = ("x", "x_std", "x_min", "x_max"), ("y", "std", "min", "max")
     x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
-    y_factor, y_unit = choose_unit(y.unit, data["y"].max(), args.yunit)
+    y_factor, y_unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
     for cols, factor in ((x_cols, x_factor), (y_cols, y_factor)):
         for col in cols:
             data[col] = data[col] / factor

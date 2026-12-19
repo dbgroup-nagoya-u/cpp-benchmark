@@ -246,6 +246,7 @@ MemoryTimeline,RSS,0.100,1611137024
 - Values are approximate: the RSS includes memory allocated by workers other than stopwatches (e.g., their stacks and thread-local data of targets) and that kept by allocators for reuse. To reduce the latter, both `ReadMemoryUsage` and the benchmarker before measurement return freed memory to the OS if possible (i.e., `malloc_trim` with glibc), so that temporary memory for the construction is excluded. Values may be negative if memory used before the construction is released.
 - `Builder::Build` throws `std::invalid_argument` if timelines are disabled. On platforms without `/proc/self/statm` (e.g., macOS), the RSS is regarded as zero.
 - With [Abseil Flags](#defining-common-command-line-options-by-abseil-flags), `--memory_timeline` enables memory timelines through `ReadMemoryBaseline` and `ApplyFlags`.
+- [cpp-benchmark-plot](tools/plot) draws memory timelines in CSV format by `-y rss -x time`.
 
 ### Excluding Warm-up Phases
 
