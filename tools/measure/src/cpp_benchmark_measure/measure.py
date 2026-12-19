@@ -509,9 +509,11 @@ def parse_option(name: str, value: Any) -> list[Any]:
     """Return values of a CLI option given by a config file."""
     if isinstance(value, dict):
         return generate_values(name, value)
-    if isinstance(value, list):
-        return as_list(name, value)
-    return [value]
+    values = as_list(name, value) if isinstance(value, list) else [value]
+    nested = [v for v in values if isinstance(v, (list, dict))]
+    if nested:
+        raise ConfigError(f"{name} must be a value or a list of values, not nested: {nested}")
+    return values
 
 
 def parse_option_with_default(name: str, value: Any, column: bool) -> Option:
