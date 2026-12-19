@@ -78,7 +78,7 @@ RESERVED_OPTIONS = {
 }
 
 # CLI options of cpp-benchmark that do not affect performance (not output as columns)
-NON_COLUMN_OPTIONS = {"target_latency", "timeline_interval", "timeout"}
+NON_COLUMN_OPTIONS = {"memory_timeline", "target_latency", "timeline_interval", "timeout"}
 
 # a column of the local date and time when each run starts (e.g., 2026-01-23T12:34:56)
 DATETIME_COLUMN = "datetime"

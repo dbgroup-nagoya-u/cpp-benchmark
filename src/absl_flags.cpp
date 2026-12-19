@@ -22,6 +22,9 @@
 #include <charconv>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -40,6 +43,7 @@
 #include <dbgroup/thread/affinity.hpp>
 
 // local sources
+#include "dbgroup/benchmark/utility.hpp"
 #include "dbgroup/benchmark/validator.hpp"
 
 /*############################################################################*
@@ -88,6 +92,12 @@ ABSL_FLAG(  //
     csv,
     false,
     "Output benchmark results in CSV format.");
+
+ABSL_FLAG(  //
+    bool,
+    memory_timeline,
+    false,
+    "Output memory usage for each interval of timelines (requires --timeline_interval).");
 // NOLINTEND(cert-err58-cpp,cppcoreguidelines-avoid-non-const-global-variables,modernize-use-trailing-return-type)
 
 namespace
@@ -338,6 +348,30 @@ OutputsAsCSV()  //
     -> bool
 {
   return absl::GetFlag(FLAGS_csv);
+}
+
+auto
+OutputsMemoryTimeline()  //
+    -> bool
+{
+  return absl::GetFlag(FLAGS_memory_timeline);
+}
+
+auto
+ReadMemoryBaseline()  //
+    -> std::optional<uint64_t>
+{
+  if (!OutputsMemoryTimeline()) return std::nullopt;
+  return ReadMemoryUsage();
+}
+
+void
+ValidateFlags()
+{
+  if (OutputsMemoryTimeline() && GetTimelineInterval().count() == 0) {
+    std::cerr << "ERROR: --memory_timeline requires a positive --timeline_interval.\n";
+    std::exit(EXIT_FAILURE);  // NOLINT(concurrency-mt-unsafe): called before benchmarks
+  }
 }
 
 void

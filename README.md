@@ -106,6 +106,7 @@ If `CPP_BENCH_BUILD_ABSL_FLAGS` is `ON`, `dbgroup::cpp_bench_absl` (declared in 
 | `--timeline_interval` | `0` (disabled; truncated to milliseconds) | `SetTimelineInterval` |
 | `--target_latency` | `kDefaultTargetLatency` | `SetTargetLatency` |
 | `--csv` | `false` | `OutputAsCSV` |
+| `--memory_timeline` | `false` (requires `--timeline_interval`) | `SetMemoryBaseline` |
 
 ```cmake
 set(CPP_BENCH_BUILD_ABSL_FLAGS ON)
@@ -125,9 +126,12 @@ main(int argc, char *argv[])  //
 {
   ::dbgroup::benchmark::flags::AddFlagsToHelp();  // show the options with --help
   absl::ParseCommandLine(argc, argv);
+  ::dbgroup::benchmark::flags::ValidateFlags();  // check combinations of the options
 
+  const auto baseline = ::dbgroup::benchmark::flags::ReadMemoryBaseline();  // before construction
+  Target target{};
   Builder builder{target, "Bench name", op_engine};
-  ::dbgroup::benchmark::flags::ApplyFlags(builder);  // set all the options
+  ::dbgroup::benchmark::flags::ApplyFlags(builder, baseline);  // set all the options
   builder.Build()->Run();
   return 0;
 }
@@ -135,6 +139,8 @@ main(int argc, char *argv[])  //
 
 - Accessors such as `GetThreadNum` and `GetRandomSeed` return each option for other uses (e.g., `GetThreadNum` for `ExecuteInParallel`). `GetThreadNum` and `ApplyFlags` extend the maximum number of threads in `IDManager` as `ParseThreadNum` does, because Abseil Flags does not parse default values.
 - Abseil Flags shows only the options defined in the main source file with `--help` by default. `AddFlagsToHelp` adds those of this library while keeping the other settings of `absl::FlagsUsageConfig`.
+- Abseil Flags checks each option separately. `ValidateFlags` checks combinations of the options (e.g., `--memory_timeline` without `--timeline_interval`), and outputs an error message and exits with `EXIT_FAILURE` if any is invalid, as Abseil Flags does for invalid values.
+- `ReadMemoryBaseline` reads a baseline of [memory timelines](#outputting-memory-timelines) only if `--memory_timeline` is given (otherwise, it returns `std::nullopt`), so call it before constructing a target and give the result to `ApplyFlags`. `ApplyFlags` throws `std::invalid_argument` if `--memory_timeline` is given without a baseline.
 
 ### Preventing Compiler Optimizations
 
@@ -239,6 +245,7 @@ MemoryTimeline,RSS,0.100,1611137024
 - The main thread reads the RSS at the start of measurement and the end of each interval until all the workers finish or the timeout, and outputs it in bytes after subtracting the baseline and the stopwatches allocated by workers for each interval (see above). The third column in CSV format is the time in seconds from the start of measurement.
 - Values are approximate: the RSS includes memory allocated by workers other than stopwatches (e.g., their stacks and thread-local data of targets) and that kept by allocators for reuse. To reduce the latter, both `ReadMemoryUsage` and the benchmarker before measurement return freed memory to the OS if possible (i.e., `malloc_trim` with glibc), so that temporary memory for the construction is excluded. Values may be negative if memory used before the construction is released.
 - `Builder::Build` throws `std::invalid_argument` if timelines are disabled. On platforms without `/proc/self/statm` (e.g., macOS), the RSS is regarded as zero.
+- With [Abseil Flags](#defining-common-command-line-options-by-abseil-flags), `--memory_timeline` enables memory timelines through `ReadMemoryBaseline` and `ApplyFlags`.
 
 ### Excluding Warm-up Phases
 

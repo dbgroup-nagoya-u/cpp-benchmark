@@ -199,7 +199,7 @@ Each row consists of `datetime`, the parameters, CLI options, and `cpus` in lexi
 
 `cpus` is the number of logical CPUs available in measurement, which `max_cpus` and `divide_cpus` also use (`--dry-run` shows it). Conditions of cpp-benchmark-plot can compare it with the number of threads (e.g., `--where 'num_thread=$cpus'`), which selects results with as many threads as CPUs even if other results oversubscribe CPUs or come from other machines.
 
-CLI options that do not affect performance (`target_latency`, `timeline_interval`, and `timeout`) and those omitted by `null` are not output as columns.
+CLI options that do not affect performance (`memory_timeline`, `target_latency`, `timeline_interval`, and `timeout`) and those omitted by `null` are not output as columns.
 
 ## Profiles for Benchmarks
 

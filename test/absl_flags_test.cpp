@@ -19,6 +19,7 @@
 
 // C++ standard libraries
 #include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <shared_mutex>
 #include <stdexcept>
@@ -212,10 +213,36 @@ TEST_F(AbslFlagsFixture, CsvAcceptsBooleans)
   EXPECT_TRUE(OutputsAsCSV());
 }
 
+TEST_F(AbslFlagsFixture, MemoryBaselineIsReadOnlyWithMemoryTimeline)
+{
+  EXPECT_FALSE(OutputsMemoryTimeline());
+  EXPECT_FALSE(ReadMemoryBaseline());
+
+  ASSERT_TRUE(ParseFlag("memory_timeline", "true"));
+  EXPECT_TRUE(OutputsMemoryTimeline());
+  EXPECT_TRUE(ReadMemoryBaseline());
+}
+
+TEST_F(AbslFlagsFixture, ValidateFlagsAcceptsMemoryTimelineWithIntervals)
+{
+  ValidateFlags();  // the defaults are valid
+
+  ASSERT_TRUE(ParseFlag("memory_timeline", "true"));
+  ASSERT_TRUE(ParseFlag("timeline_interval", "100ms"));
+  ValidateFlags();
+}
+
+TEST_F(AbslFlagsFixture, ValidateFlagsRejectsMemoryTimelineWithoutIntervals)
+{
+  ASSERT_TRUE(ParseFlag("memory_timeline", "true"));
+  EXPECT_EXIT(ValidateFlags(), ::testing::ExitedWithCode(EXIT_FAILURE),
+              "--memory_timeline requires a positive --timeline_interval");
+}
+
 TEST_F(AbslFlagsFixture, UnparsedValuesCanBeParsedAgain)
 {
   for (const auto* name : {"num_thread", "timeout", "seed", "affinity", "timeline_interval",
-                           "target_latency", "csv"}) {
+                           "target_latency", "csv", "memory_timeline"}) {
     const auto* flag = absl::FindCommandLineFlag(name);
     ASSERT_TRUE(flag) << name;
     EXPECT_TRUE(ParseFlag(name, flag->DefaultValue())) << name << ": " << flag->DefaultValue();
@@ -256,6 +283,30 @@ TEST_F(AbslFlagsFixture, ApplyFlagsConfiguresBuilders)
   const auto& out = ::testing::internal::GetCapturedStdout();
   EXPECT_EQ(target.GetWriteNum(), 2 * (::dbgroup::example::kMaxExecNum / 2));
   EXPECT_EQ(out.find("***"), std::string::npos) << out;  // no logs in CSV format
+}
+
+TEST_F(AbslFlagsFixture, ApplyFlagsSetsMemoryBaselines)
+{
+  using Target = ::dbgroup::example::Target<std::shared_mutex>;
+  using OperationEngine = ::dbgroup::example::OperationEngine;
+  using Benchmarker_t = Benchmarker<Target, OperationEngine>;
+
+  ASSERT_TRUE(ParseFlag("num_thread", "1"));
+  ASSERT_TRUE(ParseFlag("csv", "true"));
+  ASSERT_TRUE(ParseFlag("timeline_interval", "10ms"));
+  ASSERT_TRUE(ParseFlag("memory_timeline", "true"));
+
+  const auto baseline = ReadMemoryBaseline();
+  Target target{};
+  OperationEngine op_engine{};
+  typename Benchmarker_t::Builder builder{target, "Bench for testing", op_engine};
+  EXPECT_THROW(ApplyFlags(builder), std::invalid_argument);  // without a baseline
+  ApplyFlags(builder, baseline);
+
+  ::testing::internal::CaptureStdout();
+  builder.Build()->Run();
+  const auto& out = ::testing::internal::GetCapturedStdout();
+  EXPECT_NE(out.find("MemoryTimeline,RSS,0.000,"), std::string::npos) << out;
 }
 
 }  // namespace dbgroup::benchmark::flags::test
