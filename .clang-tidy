@@ -27,6 +27,7 @@ modernize-*,
 readability-*,
 -readability-braces-around-statements,
 -readability-identifier-length,
+-readability-implicit-bool-conversion,
 -readability-magic-numbers,
 -readability-redundant-member-init,
 performance-*,'
