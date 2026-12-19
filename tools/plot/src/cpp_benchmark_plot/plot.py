@@ -69,6 +69,7 @@ import os
 import re
 import string
 import sys
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -759,6 +760,8 @@ def parse_box_quantiles(
         raise argparse.ArgumentTypeError(f"invalid quantiles: {text}") from e
     if len(quantiles) != 5 or quantiles != sorted(quantiles):
         raise argparse.ArgumentTypeError("specify five quantiles in ascending order")
+    if not all(0.0 <= q <= 1.0 for q in quantiles):
+        raise argparse.ArgumentTypeError(f"quantiles must be in [0, 1]: {text}")
     return quantiles
 
 
@@ -823,6 +826,8 @@ def parse_length(
     if not match:
         raise ValueError(f"invalid length: {text}")
     value, unit = float(match.group(1)), match.group(2) or "in"
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"a length must be positive: {text}")
     return value / {"in": 1.0, "mm": 25.4, "cm": 2.54, "pt": 72.27}[unit]
 
 
@@ -1560,14 +1565,23 @@ def set_limits(
 ) -> None:
     """Set scales and limits of axes (the minimum is zero for linear axes by default).
 
-    `logx` and `logy` are bases of log-scale axes, or None for linear axes. `zero_x` and
-    `zero_y` fix the minimum of linear axes to zero unless `--xmin` or `--ymin` is given
-    (e.g., `zero_y` is false for negative values of memory usage).
+    `logx` and `logy` are bases of log-scale axes, or None for linear axes, whose limits must be
+    positive (e.g., `--ymin 0` is rejected for latency distribution with a default log scale).
+    `zero_x` and `zero_y` fix the minimum of linear axes to zero unless `--xmin` or `--ymin` is
+    given (e.g., `zero_y` is false for negative values of memory usage).
 
     Log-scale axes have labels only at powers of their bases (e.g., 10^0 and 10^1) and
     unlabeled minor ticks (with light grid lines) between them to show log scales; see also
     `fill_log_ticks` for narrow ranges.
     """
+    for name, base, value in (
+        ("--xmin", logx, args.xmin),
+        ("--xmax", logx, args.xmax),
+        ("--ymin", logy, args.ymin),
+        ("--ymax", logy, args.ymax),
+    ):
+        if base is not None and value is not None and value <= 0:
+            raise ValueError(f"{name} must be positive for a log-scale axis: {value:g}")
     if logx is not None:
         ax.set_xscale("log", base=logx)
         ax.xaxis.set_minor_formatter(NullFormatter())
@@ -2006,14 +2020,22 @@ def save_figure(
                 fig.tight_layout(pad=0.1)
         else:
             ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1, title=title)
-    if not args.legend_only:
-        fit()  # after the legend, which may shrink the axes
-        if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
-            freeze_ticks(fig, ax)
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.output, bbox_inches=bbox)
-    plt.close(fig)
+    try:
+        with warnings.catch_warnings():
+            # constrained layout gives up a figure too small for its labels with this warning
+            warnings.filterwarnings("error", "constrained_layout not applied", UserWarning)
+            if not args.legend_only:
+                fit()  # after the legend, which may shrink the axes
+                if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
+                    freeze_ticks(fig, ax)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(args.output, bbox_inches=bbox)
+    except UserWarning as e:
+        raise ValueError(
+            f"the figure is too small for its labels and legend (enlarge --width): {args.output}"
+        ) from e
+    finally:
+        plt.close(fig)
 
 
 def plot(
@@ -2551,8 +2573,18 @@ def parse_args(
 
     if args.legend is None:
         args.legend = DEFAULT_LEGENDS[args.format]
-    if args.font_size is not None and args.font_size <= 0:
+    if args.font_size is not None and not 0 < args.font_size < math.inf:
         parser.error("--font-size must be positive")
+    for name, length in (("--width", args.width), ("--height", args.height)):
+        try:
+            if length is not None:
+                parse_length(length)
+        except ValueError as e:
+            parser.error(f"{name}: {e}")
+    if args.aspect is not None and not 0 < args.aspect < math.inf:
+        parser.error("--aspect must be positive")
+    if args.legend_ncol is not None and args.legend_ncol < 1:
+        parser.error("--legend-ncol must be positive")
     if args.xtick_stride is not None:
         if args.xtick_stride < 1:
             parser.error("--xtick-stride must be positive")
