@@ -3,6 +3,7 @@
 [![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml)
 
 - [Build](#build)
+    - [Supported Platforms](#supported-platforms)
     - [Prerequisites](#prerequisites)
     - [Build Options](#build-options)
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
@@ -23,6 +24,15 @@
 - [Acknowledgments](#acknowledgments)
 
 ## Build
+
+### Supported Platforms
+
+This library primarily targets Linux (Ubuntu 24.04 and later), on which all the features are available. It also builds and runs on macOS, but Linux-specific features are disabled there instead of causing errors:
+
+- [Pinning worker threads](#pinning-worker-threads): workers are not pinned because the CPU topology is unavailable.
+- [Outputting memory timelines](#outputting-memory-timelines): the RSS is regarded as zero, and freed memory is not returned to the OS before reading it.
+
+New features may also be Linux-specific in the same manner.
 
 ### Prerequisites
 
