@@ -1944,6 +1944,24 @@ def fit_figure(
         thin_xticks(fig, ax, xticks, args, laid_out)
 
 
+def freeze_ticks(
+    fig: Any,
+    ax: Any,
+) -> None:
+    """Fix major ticks of both axes at those in the last layout.
+
+    Constrained layout lays out a figure twice in each drawing, and tick locators choose ticks
+    by the size of the axes. Ticks chosen for the final size may differ from those for which
+    the margins are computed (e.g., a label at the top of the y-axis beyond the figure), so
+    fixing them makes the next layout fit them. Ticks fixed by other functions are kept.
+    """
+    fig.draw_without_rendering()
+    for axis in (ax.xaxis, ax.yaxis):
+        locator = axis.get_major_locator()
+        if not isinstance(locator, FixedLocator):
+            axis.set_major_locator(FixedLocator(locator()))  # ticks for the current view
+
+
 def save_figure(
     fig: Any,
     ax: Any,
@@ -1990,6 +2008,8 @@ def save_figure(
             ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1, title=title)
     if not args.legend_only:
         fit()  # after the legend, which may shrink the axes
+        if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
+            freeze_ticks(fig, ax)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(args.output, bbox_inches=bbox)
