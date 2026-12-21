@@ -369,6 +369,8 @@ A YAML file given by `--labels` renames series values and axes. The order of ser
 
 Related series can be grouped under a heading in `series` (e.g., variants of an implementation), and those in a group share a color and differ in markers and hatches (see [Figure Styles](#figure-styles)). A heading is not a series value, and groups cannot be nested. A group counts as a single entry for colors, so the example below uses four colors for five series.
 
+Styles start from the first series in this file by default. `first` in `styles` makes another series (or the first series of a group given by its heading) have the first style (i.e., blue with circles) without changing the order of series in legends and drawing (later series are drawn over earlier ones), e.g., to emphasize a proposed method drawn last. The other series keep their order from the head: the first group other than that of `first` has the second color, and the first series other than `first` has the second marker (`--markers serial`). With `--markers group`, the position of `first` in its group is moved to the head in all the groups with that position (e.g., the last series of every group has circles if `first` is the last one in its group).
+
 ```yaml
 series:
   b-tree: B$^+$-tree
@@ -384,6 +386,8 @@ axis:
 abbreviations:  # words replaced in axis labels longer than the axes
   latency: lat.
   throughput: thr.
+styles:
+  first: masstree-x-omcs  # a series with the first style (default: the first series)
 ```
 
 Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output only for PDF figures (fix it by `--xlabel` or `--ylabel`), because labels are often wrapped in SVG figures with large fonts. A warning is output if a label is still longer than the axes after that.
@@ -403,7 +407,7 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
 - Up to 16 series (or groups, see below) have distinct styles. The first eight series use the eight colors, and the next eight series reuse them with other markers, the opposite filling of markers (filled or hollow), shifted line styles, and other hatches, where their bars and boxes are white and hatched in the colors. Further series repeat the 16 styles.
-- Series in a group of `--labels` (see [Display Names](#display-names)) share the color, line style, and filling of markers of the group, which are chosen by the position of the group among entries at the top level. Their markers and hatches are chosen by their positions among all the series in the file by default (`--markers serial`), so that every series has a distinct marker. `--markers group` chooses them by positions in each group instead, so that markers and hatches tell another factor (e.g., the first series of every group has circles). Hatches are chosen among those of the round of the color, so bars in the second round always have hatches.
+- Series in a group of `--labels` (see [Display Names](#display-names)) share the color, line style, and filling of markers of the group, which are chosen by the position of the group among entries at the top level. Their markers and hatches are chosen by their positions among all the series in the file by default (`--markers serial`), so that every series has a distinct marker. `--markers group` chooses them by positions in each group instead, so that markers and hatches tell another factor (e.g., the first series of every group has circles). Hatches are chosen like markers, but bars and boxes in the second round of colors never lack hatches (the first hatch of the second round is used instead).
 - Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
 - Fonts with CFF outlines are converted into TrueType ones and cached in the matplotlib cache directory (e.g., `~/.cache/matplotlib`), because matplotlib embeds them into PDF files incorrectly. Remove the cache directory if installed fonts are not found.
 

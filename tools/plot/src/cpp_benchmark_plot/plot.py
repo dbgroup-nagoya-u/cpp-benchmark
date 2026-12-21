@@ -1327,10 +1327,9 @@ def order_series(
         others.sort()
     styles = []
     for v in ordered:
-        group, member = positions[format_value(v)]
-        serial = keys.index(format_value(v))
+        group, serial, member = positions[format_value(v)]
         styles.append(SeriesStyle(group, serial if markers == "serial" else member))
-    num_groups = max((g for g, _ in positions.values()), default=-1) + 1
+    num_groups = max((g for g, _, _ in positions.values()), default=-1) + 1
     offsets = (num_groups, len(keys)) if ordered else (0, 0)
     for i in range(len(others)):
         serial = offsets[1] + i
@@ -1377,10 +1376,12 @@ def patch_style(
 
     Those in the first round of colors are filled with the colors and hatched in black, and
     those in the second round are white and hatched in the colors. Hatches are chosen from those
-    of the round by `style.marker`, so that bars in the second round always have hatches.
+    of both rounds by `style.marker` like markers, but those in the second round of colors use
+    the first hatch of the second round instead of no hatches to be visible.
     """
     r, k = style_round(style.color)
-    hatch = HATCHES[r][style.marker % len(HATCHES[r])]
+    h_round, h = style_round(style.marker)
+    hatch = HATCHES[h_round][h] or HATCHES[r][h]
     if r == 0:
         return {
             "facecolor": FILL_COLORS[k],
@@ -2616,8 +2617,8 @@ def build_parser(
         "--labels",
         type=Path,
         help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
-        "axis: {COLUMN|x|y: NAME}, abbreviations: {WORD: ABBREVIATION}}, where series in a group "
-        "share a color",
+        "axis: {COLUMN|x|y: NAME}, abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
+        "where series in a group share a color and styles start from the first series",
     )
     parser.add_argument(
         "--markers",
@@ -2806,41 +2807,72 @@ def load_labels(
     """Load display names from a label file with default axis labels.
 
     Groups of series in `series` are flattened, and positions of series are added as
-    `SERIES_POSITIONS` (see `series_positions`).
+    `SERIES_POSITIONS` (see `series_positions`), which start from a series given by `first` in
+    `styles` if any.
     """
     labels = {}
     if path is not None:
         labels = yaml.safe_load(path.read_text()) or {}
         if not isinstance(labels, dict) or not all(isinstance(v, dict) for v in labels.values()):
             raise ValueError(f"{path}: mappings of 'series' and 'axis' are required")
-    names, positions = series_positions(labels.get("series", {}), path)
+    styles = labels.get("styles", {})
+    if unknown := [k for k in styles if k != "first"]:
+        raise ValueError(f"{path}: unknown keys in 'styles': {', '.join(map(str, unknown))}")
+    names, positions = series_positions(labels.get("series", {}), styles.get("first"), path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
     return {**labels, "series": names, SERIES_POSITIONS: positions, "axis": axis}
 
 
 def series_positions(
     series: dict[Any, Any],
+    first: Any,
     path: Path | None,
-) -> tuple[dict[Any, Any], dict[str, tuple[int, int]]]:
+) -> tuple[dict[Any, Any], dict[str, tuple[int, int, int]]]:
     """Flatten groups of series and return their display names and positions.
 
     An entry of `series` is a display name of a series or a mapping of a group of series
-    (`{GROUP: {VALUE: NAME}}`), whose name is only a heading. Positions are the position of a
-    group, in which a series is a group of its own, and that of a series in its group.
+    (`{GROUP: {VALUE: NAME}}`), whose name is only a heading. Positions are those of a group (in
+    which a series is a group of its own), of a series among all the series, and of a series
+    in its group. If `first` is a series (or a heading of a group, i.e., its first series), it
+    is moved to the head of the positions so that it has zeros, and the others keep their order
+    (e.g., the first group other than that of `first` has the second color). Positions in groups
+    are changed in the same way in all the groups that are large enough.
     """
-    names, positions = {}, {}
+    names, positions, sizes, headings = {}, {}, [], {}
     for g, (key, value) in enumerate(series.items()):
         members = value if isinstance(value, dict) else {key: value}
         if not members:
             raise ValueError(f"{path}: group '{key}' in 'series' has no series")
+        if isinstance(value, dict):
+            headings[format_value(key)] = format_value(next(iter(members)))
+        sizes.append(len(members))
         for m, (k, name) in enumerate(members.items()):
             if isinstance(name, dict):
                 raise ValueError(f"{path}: group '{key}' in 'series' has a nested group '{k}'")
             if format_value(k) in positions:
                 raise ValueError(f"{path}: series '{k}' appears twice in 'series'")
             names[k] = name
-            positions[format_value(k)] = (g, m)
-    return names, positions
+            positions[format_value(k)] = (g, len(positions), m)
+    if first is None:
+        return names, positions
+    start = headings.get(format_value(first), format_value(first))
+    if start not in positions:
+        raise ValueError(f"{path}: 'first' in 'styles' is not in 'series': {first}")
+    g0, s0, m0 = positions[start]
+    return names, {
+        k: (to_head(g, g0), to_head(s, s0), to_head(m, m0) if m0 < sizes[g] else m)
+        for k, (g, s, m) in positions.items()
+    }
+
+
+def to_head(
+    position: int,
+    moved: int,
+) -> int:
+    """Return a position after moving that of `moved` to the head."""
+    if position == moved:
+        return 0
+    return position + 1 if position < moved else position
 
 
 def output_figure(
