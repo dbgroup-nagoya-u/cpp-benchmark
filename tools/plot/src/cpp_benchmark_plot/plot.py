@@ -201,7 +201,8 @@ UNITS = {
 
 # styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns), where styles beyond
 # the colors reuse them in the second round with other markers and hatches (see `line_style` and
-# `patch_style`), and those beyond the second round repeat them
+# `patch_style`), and those beyond the second round repeat them; series in a group of the label
+# file share a color and differ in markers and hatches (see `SeriesStyle`)
 COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000", "#999999"]
 MARKERS = [
     ["o", "s", "^", "D", "v", "x", "+", "*"],
@@ -213,6 +214,10 @@ HATCHES = [
     ["--//", "--\\\\", "OO", "///..", "\\\\\\o", "||--", "xx..", "++oo"],
 ]
 NUM_STYLES = len(COLORS) * len(MARKERS)
+
+# a key of loaded labels for positions of series in the label file (`load_labels`), which is
+# never a key loaded from the file (a tuple) so as not to be overwritten by it
+SERIES_POSITIONS = ("series", "positions")
 
 # the width of hatches in the colors (i.e., the second round of styles) relative to
 # `hatch.linewidth`, which are thicker to be as visible as black ones
@@ -1288,24 +1293,48 @@ def split_series_baselines(
 ################################################################################
 
 
+@dataclass(frozen=True)
+class SeriesStyle:
+    """Positions of a series in the label file, which choose its style.
+
+    `color` is the position of its group (i.e., an entry at the top level of `series`, which is a
+    series or a group of series), and chooses its color, line style, and filling of markers.
+    `marker` is its position among all the series (`--markers serial`) or in its group
+    (`--markers group`), and chooses its marker and hatch.
+    """
+
+    color: int
+    marker: int
+
+
 def order_series(
     values: list[Any],
-    labels: dict[Any, str],
-) -> tuple[list[Any], list[int]]:
+    labels: dict[str, dict[Any, Any]],
+    markers: str,
+) -> tuple[list[Any], list[SeriesStyle]]:
     """Order series by the label file first and then by appearance (numbers in ascending order).
 
     Styles are assigned by positions in the label file so that each series has the same
-    style among figures even if some series are absent. Series not in the file follow them,
-    but start from the first style if none are in the file (e.g., `--series page_size`).
+    style among figures even if some series are absent. Series not in the file follow them as
+    groups of their own, but start from the first style if none are in the file (e.g.,
+    `--series page_size`).
     """
-    keys = [format_value(key) for key in labels]
+    positions = labels.get(SERIES_POSITIONS, {})
+    keys = list(positions)
     ordered = [v for key in keys for v in values if format_value(v) == key]
     others = [v for v in values if v not in ordered]
     if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
         others.sort()
-    offset = len(keys) if ordered else 0
-    styles = [keys.index(format_value(v)) for v in ordered]
-    styles += list(range(offset, offset + len(others)))
+    styles = []
+    for v in ordered:
+        group, member = positions[format_value(v)]
+        serial = keys.index(format_value(v))
+        styles.append(SeriesStyle(group, serial if markers == "serial" else member))
+    num_groups = max((g for g, _ in positions.values()), default=-1) + 1
+    offsets = (num_groups, len(keys)) if ordered else (0, 0)
+    for i in range(len(others)):
+        serial = offsets[1] + i
+        styles.append(SeriesStyle(offsets[0] + i, serial if markers == "serial" else 0))
     return ordered + others, styles
 
 
@@ -1342,31 +1371,33 @@ def style_round(
 
 
 def patch_style(
-    style: int,
+    style: SeriesStyle,
 ) -> dict[str, Any]:
     """Return properties of bars and boxes with a given style.
 
-    Those in the first round are filled with the colors and hatched in black, and those in the
-    second round are white and hatched in the colors.
+    Those in the first round of colors are filled with the colors and hatched in black, and
+    those in the second round are white and hatched in the colors. Hatches are chosen from those
+    of the round by `style.marker`, so that bars in the second round always have hatches.
     """
-    r, k = style_round(style)
+    r, k = style_round(style.color)
+    hatch = HATCHES[r][style.marker % len(HATCHES[r])]
     if r == 0:
         return {
             "facecolor": FILL_COLORS[k],
-            "hatch": HATCHES[r][k],
+            "hatch": hatch,
             "hatchcolor": "black",
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
     return {
         "facecolor": "white",
-        "hatch": HATCHES[r][k],
+        "hatch": hatch,
         "hatchcolor": COLORS[k],
         "hatch_linewidth": COLORED_HATCH_WIDTH_RATIO * plt.rcParams["hatch.linewidth"],
     }
 
 
 def make_patch(
-    style: int,
+    style: SeriesStyle,
     label: str,
 ) -> Patch:
     """Create a legend handle for bars and boxes."""
@@ -1426,32 +1457,35 @@ def scaled_font_sizes(
 def assign_series(
     data: pd.DataFrame,
     args: argparse.Namespace,
-    series_labels: dict[Any, str],
-) -> tuple[pd.DataFrame, str, list[Any], list[int]]:
+    labels: dict[str, dict[Any, Any]],
+) -> tuple[pd.DataFrame, str, list[Any], list[SeriesStyle]]:
     """Return data with a series column, the column name, and ordered series with styles."""
     if args.series is None:
         data = data.assign(_series="")
         series_col = "_series"
     else:
         series_col = args.series
-    series_values, style_ids = order_series(list(data[series_col].unique()), series_labels)
+    values = list(data[series_col].unique())
+    series_values, style_ids = order_series(values, labels, args.markers)
     return data, series_col, series_values, style_ids
 
 
 def line_style(
-    style: int,
+    style: SeriesStyle,
 ) -> dict[str, Any]:
     """Return keyword arguments of `errorbar` for lines with a given style.
 
-    Those in the second round differ from those with the same colors in the first round also in
-    filling of markers and line styles, which are shifted by one.
+    Those in the second round of colors differ from those with the same colors in the first
+    round also in filling of markers and line styles, which are shifted by one. Markers are
+    chosen from those of both rounds by `style.marker`.
     """
-    r, k = style_round(style)
-    shifted = style % NUM_STYLES + r
+    r, k = style_round(style.color)
+    shifted = style.color % NUM_STYLES + r
     color = COLORS[k]
+    m_round, m = style_round(style.marker)
     return {
         "color": color,
-        "marker": MARKERS[r][k],
+        "marker": MARKERS[m_round][m],
         "linestyle": LINESTYLES[shifted % len(LINESTYLES)],
         "markerfacecolor": "white" if shifted % 2 else color,  # hide lines in hollow markers
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
@@ -1530,7 +1564,7 @@ def draw_reference_lines(
 def draw_series_hline(
     ax: Any,
     baseline: pd.DataFrame,
-    style: int,
+    style: SeriesStyle,
     args: argparse.Namespace,
 ) -> None:
     """Draw a horizontal line of a series at its baseline (`--series-hline`).
@@ -2107,7 +2141,7 @@ def plot(
         data, baselines = split_series_baselines(data, args.series_hline, keys)
         if data.empty:
             raise ValueError(f"no results other than --series-hline {args.series_hline}")
-    data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
+    data, series_col, series_values, style_ids = assign_series(data, args, labels)
 
     # scale values by a unit (relative values of `--normalize` have no units)
     factor, unit = 1.0, None
@@ -2128,7 +2162,7 @@ def plot(
     x_styles = None  # styles for each x value if bars/boxes are colored by x values
     if args.kind in ("bar", "box") and args.series is None:
         # use the same colors as series (e.g., `-x impl`)
-        x_values, x_styles = order_series(list(data[args.x].unique()), series_labels)
+        x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.markers)
     numeric_x = (
         args.kind == "line"
         and not args.categorical_x
@@ -2299,7 +2333,7 @@ def plot_parametric(
     """
     fig, ax = new_figure(args)
     series_labels = labels.get("series", {})
-    data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
+    data, series_col, series_values, style_ids = assign_series(data, args, labels)
 
     # scale values by units
     x_cols, y_cols = ("x", "x_std", "x_min", "x_max"), ("y", "std", "min", "max")
@@ -2581,8 +2615,16 @@ def build_parser(
     parser.add_argument(
         "--labels",
         type=Path,
-        help="a YAML file of display names: {series: {VALUE: NAME}, axis: {COLUMN|x|y: NAME}, "
-        "abbreviations: {WORD: ABBREVIATION}}",
+        help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
+        "axis: {COLUMN|x|y: NAME}, abbreviations: {WORD: ABBREVIATION}}, where series in a group "
+        "share a color",
+    )
+    parser.add_argument(
+        "--markers",
+        choices=["serial", "group"],
+        default="serial",
+        help="choose markers and hatches of series by their positions among all the series in "
+        "--labels (serial) or in their groups (group)",
     )
     parser.add_argument("--print-data", action="store_true", help="print aggregated data to stdout")
     return parser
@@ -2760,15 +2802,45 @@ def reference_lines(
 def load_labels(
     path: Path | None,
     profile: Profile,
-) -> dict[str, dict[Any, str]]:
-    """Load display names from a label file with default axis labels."""
+) -> dict[str, dict[Any, Any]]:
+    """Load display names from a label file with default axis labels.
+
+    Groups of series in `series` are flattened, and positions of series are added as
+    `SERIES_POSITIONS` (see `series_positions`).
+    """
     labels = {}
     if path is not None:
         labels = yaml.safe_load(path.read_text()) or {}
         if not isinstance(labels, dict) or not all(isinstance(v, dict) for v in labels.values()):
             raise ValueError(f"{path}: mappings of 'series' and 'axis' are required")
+    names, positions = series_positions(labels.get("series", {}), path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
-    return {**labels, "axis": axis}
+    return {**labels, "series": names, SERIES_POSITIONS: positions, "axis": axis}
+
+
+def series_positions(
+    series: dict[Any, Any],
+    path: Path | None,
+) -> tuple[dict[Any, Any], dict[str, tuple[int, int]]]:
+    """Flatten groups of series and return their display names and positions.
+
+    An entry of `series` is a display name of a series or a mapping of a group of series
+    (`{GROUP: {VALUE: NAME}}`), whose name is only a heading. Positions are the position of a
+    group, in which a series is a group of its own, and that of a series in its group.
+    """
+    names, positions = {}, {}
+    for g, (key, value) in enumerate(series.items()):
+        members = value if isinstance(value, dict) else {key: value}
+        if not members:
+            raise ValueError(f"{path}: group '{key}' in 'series' has no series")
+        for m, (k, name) in enumerate(members.items()):
+            if isinstance(name, dict):
+                raise ValueError(f"{path}: group '{key}' in 'series' has a nested group '{k}'")
+            if format_value(k) in positions:
+                raise ValueError(f"{path}: series '{k}' appears twice in 'series'")
+            names[k] = name
+            positions[format_value(k)] = (g, m)
+    return names, positions
 
 
 def output_figure(

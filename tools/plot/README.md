@@ -367,11 +367,16 @@ cpp-benchmark-plot --config figures.yaml --format svg
 
 A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, and hatches) among figures. Up to 16 series have distinct styles (see [Figure Styles](#figure-styles)), so series 16 positions apart share a style and should not be compared in the same figures. Series not in this file follow them in order of appearance (numbers in ascending order), and start from the first style if none of the series are in this file (e.g., `--series page_size`). Axis labels in this file override those of a profile.
 
+Related series can be grouped under a heading in `series` (e.g., variants of an implementation), and those in a group share a color and differ in markers and hatches (see [Figure Styles](#figure-styles)). A heading is not a series value, and groups cannot be nested. A group counts as a single entry for colors, so the example below uses four colors for five series.
+
 ```yaml
 series:
   b-tree: B$^+$-tree
   masstree-beta: Masstree
   yakushima: Yakushima
+  masstree-x:  # a group of series sharing a color (the heading is not drawn)
+    masstree-x-omcs: Masstree (X, OMCS)
+    masstree-x-opt: Masstree (X, Opt.)
 axis:
   thread: Number of threads
   x: Read throughput  # the x-axis label of a metric with `--along` (without units)
@@ -397,7 +402,8 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 - Bars exceeding `--ymax` are clipped with their values written at the top of the axes, so that a much faster implementation does not squash the others.
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`.
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) to lighten them.
-- Up to 16 series have distinct styles. The first eight series use the eight colors, and the next eight series reuse them with other markers, the opposite filling of markers (filled or hollow), shifted line styles, and other hatches, where their bars and boxes are white and hatched in the colors. Further series repeat the 16 styles.
+- Up to 16 series (or groups, see below) have distinct styles. The first eight series use the eight colors, and the next eight series reuse them with other markers, the opposite filling of markers (filled or hollow), shifted line styles, and other hatches, where their bars and boxes are white and hatched in the colors. Further series repeat the 16 styles.
+- Series in a group of `--labels` (see [Display Names](#display-names)) share the color, line style, and filling of markers of the group, which are chosen by the position of the group among entries at the top level. Their markers and hatches are chosen by their positions among all the series in the file by default (`--markers serial`), so that every series has a distinct marker. `--markers group` chooses them by positions in each group instead, so that markers and hatches tell another factor (e.g., the first series of every group has circles). Hatches are chosen among those of the round of the color, so bars in the second round always have hatches.
 - Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
 - Fonts with CFF outlines are converted into TrueType ones and cached in the matplotlib cache directory (e.g., `~/.cache/matplotlib`), because matplotlib embeds them into PDF files incorrectly. Remove the cache directory if installed fonts are not found.
 
