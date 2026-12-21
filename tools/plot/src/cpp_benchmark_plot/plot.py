@@ -199,11 +199,24 @@ UNITS = {
     "bytes": [(1, "B"), (2**10, "KiB"), (2**20, "MiB"), (2**30, "GiB")],
 }
 
-# styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns)
+# styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns), where styles beyond
+# the colors reuse them in the second round with other markers and hatches (see `line_style` and
+# `patch_style`), and those beyond the second round repeat them
 COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000", "#999999"]
-MARKERS = ["o", "s", "^", "D", "v", "x", "+", "*"]
+MARKERS = [
+    ["o", "s", "^", "D", "v", "x", "+", "*"],
+    ["<", ">", "P", "X", "h", "d", "1", (4, 1, 0)],  # (4, 1, 0): a four-pointed star
+]
 LINESTYLES = ["-", "--", "-.", ":"]
-HATCHES = ["", "//", "\\\\", "xx", "..", "--", "++", "oo"]
+HATCHES = [
+    ["", "//", "\\\\", "xx", "..", "--", "++", "oo"],
+    ["--//", "--\\\\", "OO", "///..", "\\\\\\o", "||--", "xx..", "++oo"],
+]
+NUM_STYLES = len(COLORS) * len(MARKERS)
+
+# the width of hatches in the colors (i.e., the second round of styles) relative to
+# `hatch.linewidth`, which are thicker to be as visible as black ones
+COLORED_HATCH_WIDTH_RATIO = 1.5
 
 # grid lines at minor ticks (i.e., only on log-scale axes), which are lighter than major ones
 # (the line width is relative to that of major ones)
@@ -1321,14 +1334,44 @@ def display_name(
     return names.get(value, names.get(format_value(value), format_value(value)))
 
 
+def style_round(
+    style: int,
+) -> tuple[int, int]:
+    """Return the round of a style and its index in `COLORS`."""
+    return divmod(style % NUM_STYLES, len(COLORS))
+
+
+def patch_style(
+    style: int,
+) -> dict[str, Any]:
+    """Return properties of bars and boxes with a given style.
+
+    Those in the first round are filled with the colors and hatched in black, and those in the
+    second round are white and hatched in the colors.
+    """
+    r, k = style_round(style)
+    if r == 0:
+        return {
+            "facecolor": FILL_COLORS[k],
+            "hatch": HATCHES[r][k],
+            "hatchcolor": "black",
+            "hatch_linewidth": plt.rcParams["hatch.linewidth"],
+        }
+    return {
+        "facecolor": "white",
+        "hatch": HATCHES[r][k],
+        "hatchcolor": COLORS[k],
+        "hatch_linewidth": COLORED_HATCH_WIDTH_RATIO * plt.rcParams["hatch.linewidth"],
+    }
+
+
 def make_patch(
     style: int,
     label: str,
 ) -> Patch:
     """Create a legend handle for bars and boxes."""
     return Patch(
-        facecolor=FILL_COLORS[style % len(FILL_COLORS)],
-        hatch=HATCHES[style % len(HATCHES)],
+        **patch_style(style),
         edgecolor="black",
         label=label,  # the edge width is given by `patch.linewidth`
     )
@@ -1398,13 +1441,19 @@ def assign_series(
 def line_style(
     style: int,
 ) -> dict[str, Any]:
-    """Return keyword arguments of `errorbar` for lines with a given style."""
-    color = COLORS[style % len(COLORS)]
+    """Return keyword arguments of `errorbar` for lines with a given style.
+
+    Those in the second round differ from those with the same colors in the first round also in
+    filling of markers and line styles, which are shifted by one.
+    """
+    r, k = style_round(style)
+    shifted = style % NUM_STYLES + r
+    color = COLORS[k]
     return {
         "color": color,
-        "marker": MARKERS[style % len(MARKERS)],
-        "linestyle": LINESTYLES[style % len(LINESTYLES)],
-        "markerfacecolor": "white" if style % 2 else color,  # hide lines in hollow markers
+        "marker": MARKERS[r][k],
+        "linestyle": LINESTYLES[shifted % len(LINESTYLES)],
+        "markerfacecolor": "white" if shifted % 2 else color,  # hide lines in hollow markers
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
     }
 
@@ -1494,10 +1543,11 @@ def draw_series_hline(
             f"a series requires a baseline of --series-hline {args.series_hline} "
             f"(found {len(baseline)})"
         )
+    line = line_style(style)
     ax.axhline(
         baseline["y"].iloc[0],
-        color=COLORS[style % len(COLORS)],
-        linestyle=LINESTYLES[style % len(LINESTYLES)],
+        color=line["color"],
+        linestyle=line["linestyle"],
         zorder=REFERENCE_LINE_ZORDER,
     )
 
@@ -2111,14 +2161,13 @@ def plot(
         if is_box:
             offset = (i - (len(series_values) - 1) / 2) * bar_width
             x_list = [v for v in x_values if (sub[args.x] == v).any()]
-            color, hatch = FILL_COLORS[k % len(FILL_COLORS)], HATCHES[k % len(HATCHES)]
             boxes = ax.bxp(
                 [box_stats(sub[sub[args.x] == v], args.box_quantiles) for v in x_list],
                 positions=[position[v] + offset for v in x_list],
                 widths=bar_width * 0.8,
                 patch_artist=True,
                 showfliers=False,
-                boxprops={"facecolor": color, "hatch": hatch},  # widths are in `boxplot.*`
+                boxprops=patch_style(k),  # widths are in `boxplot.*`
                 medianprops={"color": "black"},
                 manage_ticks=False,
             )["boxes"]
@@ -2127,8 +2176,7 @@ def plot(
                 continue
             for v, box in zip(x_list, boxes, strict=True):
                 j = x_styles[x_values.index(v)]
-                box.set_facecolor(FILL_COLORS[j % len(FILL_COLORS)])
-                box.set_hatch(HATCHES[j % len(HATCHES)])
+                box.set(**patch_style(j))
             for v, j in zip(x_values, x_styles, strict=True):
                 proxies.append(make_patch(j, display_name(v, series_labels)))
         elif args.kind == "bar":
@@ -2139,8 +2187,7 @@ def plot(
                 bar_width,
                 yerr=yerr,
                 label=label,
-                color=FILL_COLORS[k % len(FILL_COLORS)],
-                hatch=HATCHES[k % len(HATCHES)],
+                **patch_style(k),
                 edgecolor="black",
                 linewidth=plt.rcParams["patch.linewidth"],
                 error_kw={"elinewidth": errorbar_width()},
@@ -2149,8 +2196,7 @@ def plot(
             if x_styles is not None:
                 for v, bar in zip(sub[args.x], bars, strict=True):
                     j = x_styles[x_values.index(v)]
-                    bar.set_facecolor(FILL_COLORS[j % len(FILL_COLORS)])
-                    bar.set_hatch(HATCHES[j % len(HATCHES)])
+                    bar.set(**patch_style(j))
                 for v, j in zip(x_values, x_styles, strict=True):
                     proxies.append(make_patch(j, display_name(v, series_labels)))
         else:
