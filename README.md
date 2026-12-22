@@ -59,6 +59,9 @@ CMake fetches the other dependencies during the configuration: [cpp-utility](htt
 
 - `CPP_BENCH_BUILD_TESTS`: build unit tests for this repository if `ON` (default: `OFF`).
 - `DBGROUP_TEST_THREAD_NUM`: the maximum number of threads to perform unit tests (default `2`).
+- `CPP_BENCH_TEST_SANITIZER`: sanitizers for unit tests and their dependencies (default: `none`).
+    - `thread`: use ThreadSanitizer.
+    - `address`: use AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Build and Run Unit Tests
 
