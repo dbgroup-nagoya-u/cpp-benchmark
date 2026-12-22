@@ -88,7 +88,9 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen  # noqa: E402
 from fontTools.ttLib import TTFont, newTable  # noqa: E402
 from matplotlib import colors as mcolors  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
+from matplotlib.container import ErrorbarContainer  # noqa: E402
 from matplotlib.layout_engine import ConstrainedLayoutEngine  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.ticker import (  # noqa: E402
     FixedLocator,
@@ -256,8 +258,13 @@ MAX_MINOR_LOG_YTICKS = 9
 # out of which all the labels are written in scientific notation
 PLAIN_LOG_TICK_RANGE = (0.001, 1000)
 
+# the drawing order (`zorder`) of lines with markers, which are drawn over the frames of axes (2.5)
+# and under annotations (3), and its increment for each series
+LINE_ZORDER = 2.6
+LINE_ZORDER_STEP = 0.001
+
 # reference lines of `--vline` and `--hline` (the width is relative to `lines.linewidth`), which
-# are drawn over bars and under lines (`zorder` of bars and lines is 1 and 2, respectively)
+# are drawn over bars (`zorder` is 1) and under lines (see `LINE_ZORDER`)
 REFERENCE_LINE_WIDTH_RATIO = 0.6
 REFERENCE_LINE_COLOR = "0.4"
 REFERENCE_LINE_STYLE = "--"
@@ -1595,6 +1602,38 @@ def draw_series_hline(
     )
 
 
+def raise_lines(
+    ax: Any,
+) -> None:
+    """Draw lines with markers over the frame of axes without clipping markers on its edges.
+
+    This must be called after limits of the axes are fixed. If a line has points outside of the
+    limits (e.g., by `--ymax`), the line is still clipped and only markers inside of the limits are
+    drawn over the frame. Error bars are always clipped.
+    """
+    (x_low, x_high), (y_low, y_high) = sorted(ax.get_xlim()), sorted(ax.get_ylim())
+    containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+    for i, container in enumerate(containers):
+        line = container.lines[0]
+        if line is None:
+            continue  # error bars of bars
+        zorder = LINE_ZORDER + i * LINE_ZORDER_STEP
+        for artist in container.get_children():
+            artist.set_zorder(zorder)
+        zorder += LINE_ZORDER_STEP / 2  # over error bars of the same series
+        line.set_zorder(zorder)
+        x, y = (np.asarray(v, dtype=float) for v in line.get_data())
+        inside = (x_low <= x) & (x <= x_high) & (y_low <= y) & (y <= y_high)
+        if inside.all():
+            line.set_clip_on(False)
+            continue
+        markers = Line2D(x, np.where(inside, y, np.nan))
+        markers.update_from(line)
+        markers.set(linestyle="none", markevery=line.get_markevery(), label="_nolegend_")
+        markers.set(zorder=zorder, clip_on=False)
+        ax.add_artist(markers)  # without updating limits
+
+
 def categorical_position(
     value: float,
     x_values: list[Any],
@@ -2314,6 +2353,7 @@ def plot(
     draw_reference_lines(ax, vlines, hlines)
     if args.ymax is not None:
         label_clipped_bars(ax, all_bars)
+    raise_lines(ax)
     fill_log_ticks(ax.yaxis)
     ax.grid(axis="y", which="major")
     ax.grid(axis="y", which="minor", **minor_grid())
@@ -2364,10 +2404,6 @@ def plot_parametric(
         for col in cols:
             data[col] = data[col] / factor
 
-    # draw markers on the edges of axes (e.g., zero throughput) without clipping them, unless
-    # limits of axes are given and some points may be outside of them
-    limits = (args.xmin, args.xmax, args.ymin, args.ymax)
-    clip_on = any(v is not None for v in limits)
     for s, k in zip(series_values, style_ids, strict=True):
         sub = data[data[series_col] == s].sort_values(args.along)
         style = line_style(k)
@@ -2377,7 +2413,6 @@ def plot_parametric(
             xerr=error_bars(sub, x_cols, args.error_bar),
             yerr=error_bars(sub, y_cols, args.error_bar),
             label=display_name(s, series_labels),
-            clip_on=clip_on,
             **style,
         )
         if args.annotate:
@@ -2397,6 +2432,7 @@ def plot_parametric(
         ax.margins(ANNOTATION_MARGIN)
     set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
     draw_reference_lines(ax, *lines)
+    raise_lines(ax)
     fill_log_ticks(ax.xaxis)
     fill_log_ticks(ax.yaxis)
     ax.grid(which="major")
