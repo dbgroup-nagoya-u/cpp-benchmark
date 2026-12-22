@@ -93,8 +93,10 @@ from matplotlib.layout_engine import ConstrainedLayoutEngine  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.ticker import (  # noqa: E402
+    AutoMinorLocator,
     FixedLocator,
     FuncFormatter,
+    MultipleLocator,
     NullFormatter,
 )
 
@@ -225,7 +227,8 @@ SERIES_POSITIONS = ("series", "positions")
 # `hatch.linewidth`, which are thicker to be as visible as black ones
 COLORED_HATCH_WIDTH_RATIO = 1.5
 
-# grid lines at minor ticks (i.e., only on log-scale axes), which are lighter than major ones
+# grid lines at minor ticks (i.e., on log-scale axes and linear y-axes), which are lighter than
+# major ones
 # (the line width is relative to that of major ones)
 MINOR_GRID_WIDTH_RATIO = 0.75
 MINOR_GRID_ALPHA = 0.25
@@ -2102,6 +2105,34 @@ def fit_figure(
         thin_xticks(fig, ax, xticks, args, laid_out)
 
 
+def refine_linear_yaxis(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+) -> None:
+    """Add minor ticks to a linear y-axis and extend its top to a labeled tick if they are apart.
+
+    The top is extended to the next major tick only if it is at least a half of the interval of
+    major ticks away from the last one, so that large values can be read without leaving much
+    space. The top is kept if it is given by `--ymax`. The interval of major ticks is fixed,
+    because the label at the new top may shrink the axes and make matplotlib widen the interval.
+    """
+    if ax.get_yscale() != "linear":
+        return
+    fig.draw_without_rendering()  # choose major ticks for the size of the axes
+    ticks = ax.yaxis.get_majorticklocs()
+    if len(ticks) < 2:
+        return
+    step = ticks[1] - ticks[0]
+    if args.ymax is None:
+        top = ax.get_ylim()[1]
+        last = math.floor(top / step + 1e-9)
+        if top - last * step >= step / 2:
+            ax.set_ylim(top=(last + 1) * step)
+    ax.yaxis.set_major_locator(MultipleLocator(step))
+    ax.yaxis.set_minor_locator(AutoMinorLocator())
+
+
 def freeze_ticks(
     fig: Any,
     ax: Any,
@@ -2170,6 +2201,9 @@ def save_figure(
             warnings.filterwarnings("error", "constrained_layout not applied", UserWarning)
             if not args.legend_only:
                 fit()  # after the legend, which may shrink the axes
+                # after fitting labels, because a tick label at the top slightly shrinks the axes
+                # and would wrap labels that still fit in the margin for it
+                refine_linear_yaxis(fig, ax, args)
                 if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
                     freeze_ticks(fig, ax)
             args.output.parent.mkdir(parents=True, exist_ok=True)
