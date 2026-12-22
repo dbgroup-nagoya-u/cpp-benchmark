@@ -252,6 +252,10 @@ MAX_MINOR_XTICKS = 4
 # even if labels of some powers are skipped (the skipped powers also become minor ticks)
 MAX_MINOR_LOG_YTICKS = 9
 
+# the range of ticks labeled with plain numbers (e.g., 0.5, 1, and 2) on narrow log10-scale axes,
+# out of which all the labels are written in scientific notation
+PLAIN_LOG_TICK_RANGE = (0.001, 1000)
+
 # reference lines of `--vline` and `--hline` (the width is relative to `lines.linewidth`), which
 # are drawn over bars and under lines (`zorder` of bars and lines is 1 and 2, respectively)
 REFERENCE_LINE_WIDTH_RATIO = 0.6
@@ -1702,7 +1706,9 @@ def fill_log_ticks(
 
     Axes with other bases are left as they are.
 
-    Labels are written in scientific notation (e.g., 2×10^0) as matplotlib does for powers.
+    Labels are plain numbers (e.g., 0.5, 1, and 2) if all the ticks are in
+    `PLAIN_LOG_TICK_RANGE`. Otherwise, they are written in scientific notation (e.g., 2×10^4) as
+    matplotlib does for powers.
     """
     if axis.get_scale() != "log" or axis.get_transform().base != 10:
         return
@@ -1713,11 +1719,14 @@ def fill_log_ticks(
     if sum(low <= 10**e <= high for e in exps) >= 2:
         return
     ticks = [c * 10**e for e in exps for c in (1, 2, 5) if low <= c * 10**e <= high]
+    plain = all(PLAIN_LOG_TICK_RANGE[0] <= t <= PLAIN_LOG_TICK_RANGE[1] for t in ticks)
 
     def label(
         value: float,
         _: Any,
     ) -> str:
+        if plain:
+            return f"{value:g}"
         exp = math.floor(math.log10(value) + 1e-9)
         coeff = round(value / 10**exp)
         body = f"10^{{{exp}}}" if coeff == 1 else f"{coeff}\\times10^{{{exp}}}"
