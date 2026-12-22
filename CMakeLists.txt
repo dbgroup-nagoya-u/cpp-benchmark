@@ -77,8 +77,13 @@ if(NOT TARGET dbgroup::${PROJECT_NAME})
         GIT_REPOSITORY "https://github.com/abseil/abseil-cpp"
         GIT_TAG "2065f4ded0558c6f89fee67c8e5228feb4eb960e" # 20260817.0
         EXCLUDE_FROM_ALL
+        SYSTEM # ignore warnings in headers included by our targets
       )
-      FetchContent_MakeAvailable(absl)
+      block()
+        set(CMAKE_MESSAGE_LOG_LEVEL "NOTICE") # hide status messages of Abseil
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -w") # ignore warnings in sources of Abseil
+        FetchContent_MakeAvailable(absl)
+      endblock()
     endif()
 
     add_library(${PROJECT_NAME}_absl STATIC
