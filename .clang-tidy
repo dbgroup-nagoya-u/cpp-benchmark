@@ -32,7 +32,7 @@ readability-*,
 -readability-redundant-member-init,
 performance-*,'
 WarningsAsErrors: ''
-HeaderFilterRegex: '.*include/.*'
+HeaderFilterRegex: '.*/(include/dbgroup/benchmark|test/example/include)/.*'
 FormatStyle:     none
 CheckOptions:
   - key:             readability-identifier-naming.ClassCase
@@ -47,7 +47,9 @@ CheckOptions:
     value:           CamelCase
   - key:             readability-identifier-naming.MemberCase
     value:           lower_case
-  - key:             readability-identifier-naming.MemberSuffix
+  - key:             readability-identifier-naming.PrivateMemberSuffix
+    value:           _
+  - key:             readability-identifier-naming.ProtectedMemberSuffix
     value:           _
   - key:             readability-identifier-naming.ParameterCase
     value:           lower_case
@@ -56,6 +58,8 @@ CheckOptions:
   - key:             readability-identifier-naming.UnionCase
     value:           CamelCase
   - key:             readability-identifier-naming.VariableCase
+    value:           lower_case
+  - key:             readability-identifier-naming.StaticVariableCase
     value:           lower_case
   - key:             readability-identifier-naming.ClassMemberCase
     value:           lower_case

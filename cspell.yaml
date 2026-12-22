@@ -3,6 +3,12 @@ enabledFileTypes:
   "*": true
   ignore: false
 useGitignore: true
+ignorePaths:
+  - .clang-format
+  - .clang-tidy
+  - .gitignore
+  - .vscode
+  - cspell.yaml
 ignoreRegExpList:
   # include directives (e.g., `#include <cstddef>`)
   - "/#include\\s*[<\"][^>\"]*[>\"]/g"
@@ -51,6 +57,7 @@ overrides:
       - glyf
       - Gops
       - handlelength
+      - hatchcolor
       - hline
       - hlines
       - hmtx
@@ -77,6 +84,7 @@ overrides:
       - ncol
       - numpy
       - Okabe
+      - OMCS
       - PACMMOD
       - pyproject
       - pyyaml
