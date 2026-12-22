@@ -99,6 +99,7 @@ from matplotlib.ticker import (  # noqa: E402
     MultipleLocator,
     NullFormatter,
 )
+from matplotlib.transforms import ScaledTranslation  # noqa: E402
 
 ################################################################################
 # Constants
@@ -2092,19 +2093,6 @@ def fit_labels(
     return laid_out
 
 
-def fit_figure(
-    fig: Any,
-    ax: Any,
-    args: argparse.Namespace,
-    labels: dict[str, dict[Any, str]],
-    xticks: XTicks | None,
-) -> None:
-    """Fit axis labels and ticks of the x-axis into the axes (`xticks` is None for metrics)."""
-    laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
-    if xticks is not None:
-        thin_xticks(fig, ax, xticks, args, laid_out)
-
-
 def refine_linear_yaxis(
     fig: Any,
     ax: Any,
@@ -2117,8 +2105,6 @@ def refine_linear_yaxis(
     space. The top is kept if it is given by `--ymax`. The interval of major ticks is fixed,
     because the label at the new top may shrink the axes and make matplotlib widen the interval.
     """
-    if ax.get_yscale() != "linear":
-        return
     fig.draw_without_rendering()  # choose major ticks for the size of the axes
     ticks = ax.yaxis.get_majorticklocs()
     if len(ticks) < 2:
@@ -2149,6 +2135,63 @@ def freeze_ticks(
         locator = axis.get_major_locator()
         if not isinstance(locator, FixedLocator):
             axis.set_major_locator(FixedLocator(locator()))  # ticks for the current view
+
+
+def keep_top_label_inside(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+) -> None:
+    """Keep the top tick label of the y-axis below the top of the axes.
+
+    Constrained layout shrinks the axes if the label is beyond their top, so the heights of axes
+    would vary among figures. The top of the axis is raised a little for the label, or the label
+    is lowered if the top is given by `--ymax`.
+    """
+    transform = ax.yaxis.get_transform()
+    for _ in range(3):  # ticks may change with the height of the axes
+        fig.draw_without_rendering()
+        low, high = ax.get_ylim()
+        ticks = [t for t in ax.yaxis.get_major_ticks() if low <= t.get_loc() <= high]
+        if not ticks:
+            return
+        tick = max(ticks, key=lambda t: t.get_loc())
+        axes = ax.get_window_extent()
+        label_top = tick.label1.get_window_extent().y1
+        excess = label_top - axes.y1
+        if excess <= 0.01:  # pixels
+            return
+        if args.ymax is not None:
+            offset = ScaledTranslation(0, -excess / fig.dpi, fig.dpi_scale_trans)
+            tick.label1.set_transform(tick.label1.get_transform() + offset)
+            return
+        # place the tick below the top by the upper half of the label in the enlarged axes
+        start, loc = transform.transform([low, tick.get_loc()])
+        position = ax.transData.transform((0, tick.get_loc()))[1]
+        ratio = 1 - (label_top - position) / (axes.height + excess)
+        if ratio <= 0:
+            return  # too small axes
+        ax.set_ylim(top=transform.inverted().transform([start + (loc - start) / ratio])[0])
+
+
+def fit_figure(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+    labels: dict[str, dict[Any, str]],
+    xticks: XTicks | None,
+) -> None:
+    """Fit axis labels and ticks into the axes (`xticks` is None for metrics on the x-axis)."""
+    if ax.get_yscale() == "linear":
+        refine_linear_yaxis(fig, ax, args)
+    constrained = isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine)
+    if constrained:
+        keep_top_label_inside(fig, ax, args)  # fix the height before fitting the y-axis label
+    laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
+    if xticks is not None:
+        thin_xticks(fig, ax, xticks, args, laid_out)
+    if constrained:
+        freeze_ticks(fig, ax)
 
 
 def save_figure(
@@ -2201,11 +2244,6 @@ def save_figure(
             warnings.filterwarnings("error", "constrained_layout not applied", UserWarning)
             if not args.legend_only:
                 fit()  # after the legend, which may shrink the axes
-                # after fitting labels, because a tick label at the top slightly shrinks the axes
-                # and would wrap labels that still fit in the margin for it
-                refine_linear_yaxis(fig, ax, args)
-                if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
-                    freeze_ticks(fig, ax)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             fig.savefig(args.output, bbox_inches=bbox)
     except UserWarning as e:
