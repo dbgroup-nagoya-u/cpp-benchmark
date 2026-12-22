@@ -248,6 +248,10 @@ MAX_TIMELINE_MARKERS = 6
 # minor ticks are omitted (e.g., timelines)
 MAX_MINOR_XTICKS = 4
 
+# the maximum number of powers of 10 on a log10-scale y-axis, up to which minor ticks are drawn
+# even if labels of some powers are skipped (the skipped powers also become minor ticks)
+MAX_MINOR_LOG_YTICKS = 9
+
 # reference lines of `--vline` and `--hline` (the width is relative to `lines.linewidth`), which
 # are drawn over bars and under lines (`zorder` of bars and lines is 1 and 2, respectively)
 REFERENCE_LINE_WIDTH_RATIO = 0.6
@@ -1657,7 +1661,9 @@ def set_limits(
 
     Log-scale axes have labels only at powers of their bases (e.g., 10^0 and 10^1) and
     unlabeled minor ticks (with light grid lines) between them to show log scales; see also
-    `fill_log_ticks` for narrow ranges.
+    `fill_log_ticks` for narrow ranges. Matplotlib skips labels of powers and omits all the minor
+    ticks if the powers exceed the number of ticks estimated from the size of an axis, so minor
+    ticks of log10-scale y-axes are kept by fixing their limit to `MAX_MINOR_LOG_YTICKS`.
     """
     for name, base, value in (
         ("--xmin", logx, args.xmin),
@@ -1678,6 +1684,11 @@ def set_limits(
     if logy is not None:
         ax.set_yscale("log", base=logy)
         ax.yaxis.set_minor_formatter(NullFormatter())
+        if logy == 10:
+            # include powers of 10, which are removed if they overlap with major ticks
+            ax.yaxis.get_minor_locator().set_params(
+                subs=range(1, 10), numticks=MAX_MINOR_LOG_YTICKS
+            )
     elif zero_y and args.ymin is None:
         ax.set_ylim(bottom=0)
     if args.ymin is not None or args.ymax is not None:
