@@ -207,7 +207,7 @@ UNITS = {
 # styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns), where styles beyond
 # the colors reuse them in the second round with other markers and hatches (see `line_style` and
 # `patch_style`), and those beyond the second round repeat them; series in a group of the label
-# file share a color and differ in markers and hatches (see `SeriesStyle`)
+# file share only a color (see `SeriesStyle`)
 COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000", "#999999"]
 MARKERS = [
     ["o", "s", "^", "D", "v", "x", "+", "*"],
@@ -284,6 +284,14 @@ FILL_COLORS = [
     for color in COLORS
 ]
 
+# the ratio of COLORS in filling markers (the rest is white), which are lighter than their edges and
+# lines so that their shapes are visible even on lines
+MARKER_FILL_RATIO = 0.7
+MARKER_FILL_COLORS = [
+    mcolors.to_hex([MARKER_FILL_RATIO * c + (1 - MARKER_FILL_RATIO) for c in mcolors.to_rgb(color)])
+    for color in COLORS
+]
+
 # serif fonts for papers in the order of preference (the first available one is used)
 # - Linux Libertine O: the body font of ACM formats (e.g., PACMMOD and sigconf) under SIL OFL
 # - Libertinus Serif: a maintained fork of Linux Libertine under SIL OFL
@@ -340,6 +348,16 @@ PAPER_STYLE = {
     "boxplot.medianprops.linewidth": 0.8,
     "errorbar.capsize": 1.5,
     "hatch.linewidth": 0.5,
+    # narrow gaps among axes, tick labels, and axis labels to enlarge axes
+    "xtick.major.size": 2.5,
+    "xtick.minor.size": 1.5,
+    "xtick.major.pad": 1.5,
+    "xtick.minor.pad": 1.5,
+    "ytick.major.size": 2.5,
+    "ytick.minor.size": 1.5,
+    "ytick.major.pad": 1.5,
+    "ytick.minor.pad": 1.5,
+    "axes.labelpad": 1.5,
     "savefig.bbox": "tight",  # crop margins (labels outside axes enlarge figures)
     "savefig.pad_inches": 0.01,
 }
@@ -365,10 +383,6 @@ SLIDE_STYLE = {
     "ytick.major.width": 1.2,
     "xtick.minor.width": 0.8,
     "ytick.minor.width": 0.8,
-    "xtick.major.size": 6.0,
-    "ytick.major.size": 6.0,
-    "xtick.minor.size": 3.5,
-    "ytick.minor.size": 3.5,
     "lines.linewidth": 2.0,
     "lines.markersize": 9,
     "lines.markeredgewidth": 2.0,  # the same as lines
@@ -380,6 +394,18 @@ SLIDE_STYLE = {
     "boxplot.medianprops.linewidth": 2.0,
     "errorbar.capsize": 4.0,
     "hatch.linewidth": 1.0,
+    # narrow gaps among axes, tick labels, and axis labels to enlarge axes
+    "xtick.major.size": 4.5,
+    "xtick.minor.size": 2.5,
+    "xtick.major.pad": 2.5,
+    "xtick.minor.pad": 2.5,
+    "ytick.major.size": 4.5,
+    "ytick.minor.size": 2.5,
+    "ytick.major.pad": 2.5,
+    "ytick.minor.pad": 2.5,
+    "axes.labelpad": 1.5,
+    "figure.constrained_layout.w_pad": 0.015,
+    "figure.constrained_layout.h_pad": 0.015,
     "figure.constrained_layout.use": True,  # fit labels and legends into the figure size
     "savefig.bbox": "standard",  # keep the figure size to align figures in slides
     "savefig.pad_inches": 0.01,  # margins of legends output alone (cropped to them)
@@ -1317,9 +1343,9 @@ class SeriesStyle:
     """Positions of a series in the label file, which choose its style.
 
     `color` is the position of its group (i.e., an entry at the top level of `series`, which is a
-    series or a group of series), and chooses its color, line style, and filling of markers.
-    `marker` is its position among all the series (`--markers serial`) or in its group
-    (`--markers group`), and chooses its marker and hatch.
+    series or a group of series), and chooses its color. `marker` is its position among all the
+    series (`--markers serial`) or in its group (`--markers group`), and chooses its marker, filling
+    of the marker, line style, and hatch.
     """
 
     color: int
@@ -1496,18 +1522,19 @@ def line_style(
     """Return keyword arguments of `errorbar` for lines with a given style.
 
     Those in the second round of colors differ from those with the same colors in the first
-    round also in filling of markers and line styles, which are shifted by one. Markers are
-    chosen from those of both rounds by `style.marker`.
+    round also in filling of markers and line styles, which are shifted by one. Markers (from
+    those of both rounds), their filling, and line styles are chosen by `style.marker`.
     """
     r, k = style_round(style.color)
-    shifted = style.color % NUM_STYLES + r
+    shifted = style.marker % NUM_STYLES + r
     color = COLORS[k]
     m_round, m = style_round(style.marker)
     return {
         "color": color,
         "marker": MARKERS[m_round][m],
         "linestyle": LINESTYLES[shifted % len(LINESTYLES)],
-        "markerfacecolor": "white" if shifted % 2 else color,  # hide lines in hollow markers
+        # hide lines in hollow markers
+        "markerfacecolor": "white" if shifted % 2 else MARKER_FILL_COLORS[k],
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
     }
 
@@ -1990,9 +2017,41 @@ def overflowing_label(
     label: Any,
     vertical: bool,
 ) -> bool:
-    """Return True if an axis label is longer than the axes in the last layout."""
+    """Return True if an axis label is longer than its space in the last layout.
+
+    The space is the width of the axes for the x-axis, and `ylabel_space` for the y-axis.
+    """
+    if vertical:
+        space = ylabel_space(fig, ax)
+    else:
+        space = ax.get_window_extent(fig.canvas.get_renderer()).width
+    return label_length(fig, label, vertical) > space
+
+
+def ylabel_space(
+    fig: Any,
+    ax: Any,
+) -> float:
+    """Return the length from the top of the axes to the bottom of tick labels of the x-axis."""
     axes = ax.get_window_extent(fig.canvas.get_renderer())
-    return label_length(fig, label, vertical) > (axes.height if vertical else axes.width)
+    bottoms = [box.y0 for box in xtick_boxes(fig, ax, draw=False)]
+    return axes.y1 - min([axes.y0, *bottoms])
+
+
+def place_ylabel(
+    fig: Any,
+    ax: Any,
+) -> None:
+    """Align the top of a y-axis label with that of the axes if it is longer than the axes.
+
+    The rest of the label is thus beside tick labels of the x-axis. A label longer than
+    `ylabel_space` is placed at the center of the space instead.
+    """
+    fig.draw_without_rendering()
+    height = ax.get_window_extent(fig.canvas.get_renderer()).height
+    length = label_length(fig, ax.yaxis.label, vertical=True)
+    if length > height:
+        ax.yaxis.label.set_y(1 - min(length, ylabel_space(fig, ax)) / 2 / height)
 
 
 def label_breaks(
@@ -2046,8 +2105,9 @@ def fit_labels(
 ) -> bool:
     """Abbreviate and wrap axis labels by `--abbreviate` or if they are longer than the axes.
 
-    Labels are abbreviated first and then wrapped onto two lines at a space. Return True if the
-    figure is laid out after the last change.
+    Labels of the y-axis can also use the space beside tick labels of the x-axis (see
+    `ylabel_space`). Labels are abbreviated first and then wrapped onto two lines at a space.
+    Return True if the figure is laid out after the last change.
     """
     axis_labels = [("x", ax.xaxis.label, False), ("y", ax.yaxis.label, True)]
     if args.abbreviate:
@@ -2192,6 +2252,7 @@ def fit_figure(
         thin_xticks(fig, ax, xticks, args, laid_out)
     if constrained:
         freeze_ticks(fig, ax)
+    place_ylabel(fig, ax)
 
 
 def save_figure(
@@ -2752,8 +2813,8 @@ def build_parser(
         "--markers",
         choices=["serial", "group"],
         default="serial",
-        help="choose markers and hatches of series by their positions among all the series in "
-        "--labels (serial) or in their groups (group)",
+        help="choose markers, line styles, and hatches of series by their positions among all the "
+        "series in --labels (serial) or in their groups (group)",
     )
     parser.add_argument("--print-data", action="store_true", help="print aggregated data to stdout")
     return parser
