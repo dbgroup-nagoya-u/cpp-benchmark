@@ -262,6 +262,10 @@ MAX_MINOR_LOG_YTICKS = 9
 # out of which all the labels are written in scientific notation
 PLAIN_LOG_TICK_RANGE = (0.001, 1000)
 
+# the maximum number of labels at multiples of powers of 10 on narrow log10-scale axes, above which
+# they are thinned out at regular intervals (the others become minor ticks)
+MAX_LOG_TICKS = 5
+
 # the drawing order (`zorder`) of lines with markers, which are drawn over the frames of axes (2.5)
 # and under annotations (3), and its increment for each series
 LINE_ZORDER = 2.6
@@ -1769,12 +1773,28 @@ def set_limits(
         ax.set_ylim(args.ymin, args.ymax)
 
 
+def thin_log_ticks(
+    ticks: list[float],
+    preferred: list[float],
+) -> list[float]:
+    """Keep every k-th tick so that at most `MAX_LOG_TICKS` ticks remain.
+
+    Ticks are in ascending order, and the first one of `preferred` ticks is kept if any (e.g.,
+    0.5, 0.7, and 0.9 among 0.4, 0.5, ..., 0.9).
+    """
+    stride = math.ceil(len(ticks) / MAX_LOG_TICKS)
+    offset = ticks.index(preferred[0]) % stride if preferred else 0
+    return ticks[offset::stride]
+
+
 def fill_log_ticks(
     axis: Any,
 ) -> None:
     """Add ticks at 2 and 5 times powers of 10 if a log10-scale axis has less than two ticks.
 
-    Axes with other bases are left as they are.
+    If the axis still has less than two ticks, those at the other multiples (e.g., 0.6 and 0.7) are
+    also added, and thinned out if they are too many (see `thin_log_ticks`). Axes with other bases
+    are left as they are.
 
     Labels are plain numbers (e.g., 0.5, 1, and 2) if all the ticks are in
     `PLAIN_LOG_TICK_RANGE`. Otherwise, they are written in scientific notation (e.g., 2×10^4) as
@@ -1789,6 +1809,9 @@ def fill_log_ticks(
     if sum(low <= 10**e <= high for e in exps) >= 2:
         return
     ticks = [c * 10**e for e in exps for c in (1, 2, 5) if low <= c * 10**e <= high]
+    if len(ticks) < 2:
+        multiples = [c * 10**e for e in exps for c in range(1, 10) if low <= c * 10**e <= high]
+        ticks = thin_log_ticks(multiples, ticks)
     plain = all(PLAIN_LOG_TICK_RANGE[0] <= t <= PLAIN_LOG_TICK_RANGE[1] for t in ticks)
 
     def label(
