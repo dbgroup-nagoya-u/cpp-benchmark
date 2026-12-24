@@ -65,6 +65,7 @@ cpp-benchmark-measure ./build/release/bench config.yaml -o trial.csv \
   --set repeat=1 size=1e6 duration=1 'num_thread=[1, 2]'
 ```
 
+- The directory of the output file is created if it does not exist.
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
 - The output file is compressed by Zstandard after all the runs are completed (see [Output CSV Files](#output-csv-files)).

@@ -930,10 +930,15 @@ def restore_output(path: Path) -> None:
 def open_output(path: Path | None, header: str, append: bool) -> tuple[TextIO, bool]:
     """Open an output file, and return it with a flag for writing the header.
 
-    An output file compressed after the previous measurement is restored to add results.
+    The directory of an output file is created if it does not exist. An output file compressed
+    after the previous measurement is restored to add results.
     """
     if path is None:
         return sys.stdout, True
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ConfigError(f"cannot create the directory of {path}: {e}") from e
     if compressed_path(path).exists():
         if not append:
             raise ConfigError(
