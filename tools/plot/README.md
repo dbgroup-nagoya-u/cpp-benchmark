@@ -384,6 +384,7 @@ cpp-benchmark-plot --config figures.yaml --format svg
 - `true` gives a flag (e.g., `logx: true`), and `false` disables it (e.g., `logy: false` for `--no-logy`). A number gives a value of the option, such as a base of a log-scale axis (e.g., `logx: 2` for `--logx 2`).
 - `foreach` maps columns to values, and a figure is output for each combination of them. The output path must embed all the columns (e.g., `{skew}`).
 - Values of `foreach` are also embedded in `x` and `y` if they have placeholders (e.g., `latency:{op}:0.99` for `op`); otherwise, they are added to `where` as conditions. Placeholders in `xlabel` and `ylabel` are also replaced (e.g., `ylabel: "{op} throughput"`), which does not affect the conditions.
+- `definitions` at the top level is ignored, so that values shared by some figures can be defined in it with anchors of YAML (e.g., `definitions: {variants: &variants [a, b]}`) and referred to by aliases (e.g., `where: {impl: *variants}`).
 - All figures are output again for each run. Failed figures are reported at the end without stopping the others.
 
 ## Display Names

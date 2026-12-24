@@ -175,6 +175,9 @@ RSS = "RSS"
 # formats of output files (the first one is the default)
 OUTPUT_FORMATS = ["svg", "pdf"]
 
+# a top-level key of config files ignored to define anchors of YAML in it
+DEFINITIONS_KEY = "definitions"
+
 # a suffix of input files compressed by Zstandard
 COMPRESSED_SUFFIX = ".zst"
 
@@ -3632,13 +3635,14 @@ def load_config(
     `fig/{skew}`). A value is also embedded in metrics of `x` and `y` if they have its
     placeholder (e.g., `latency:{op}:0.99`); otherwise, it is added to the conditions. Paths
     of CSV files, labels, and outputs are relative to the directory of the config file.
+    `definitions` is ignored, which is a place to define anchors of YAML.
     """
     config = yaml.safe_load(path.read_text())
     if not isinstance(config, dict) or not isinstance(config.get("figures"), list):
         raise ValueError(f"{path}: a mapping with a list of 'figures' is required")
     base = path.parent
     shared, shared_sections = split_format_options(
-        {k: v for k, v in config.items() if k != "figures"}, str(path)
+        {k: v for k, v in config.items() if k not in ("figures", DEFINITIONS_KEY)}, str(path)
     )
 
     figures = []
