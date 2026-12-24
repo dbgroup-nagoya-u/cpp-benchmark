@@ -197,10 +197,29 @@ WIDTH_PRESETS = {
     "slide": "10.5cm",  # a figure in a 16:9 slide (33.867 cm x 19.05 cm) in PowerPoint
 }
 
-# default figure widths and aspect ratios (height / width) for each output format
-# (SVG for slides and PDF for papers)
-DEFAULT_WIDTHS = {"svg": "slide", "pdf": "acm"}
-DEFAULT_ASPECTS = {"svg": 6 / 10.5, "pdf": 0.5}  # 10.5 cm x 6 cm for SVG
+# figure widths and aspect ratios (height / width) for the number of figures put side by side in a
+# 16:9 slide (SVG) or the text width of two-column papers (PDF), where margins are left among them
+ROW_SIZES = {
+    "svg": {4: ("78mm", 60 / 78), 3: ("105mm", 60 / 105), 2: ("158mm", 80 / 158)},
+    "pdf": {4: ("42.5mm", 0.6), 3: ("57mm", 0.55), 2: ("acm", 0.5)},  # 2: a figure in each column
+}
+DEFAULT_PER_ROW = 4
+
+# the maximum widths of legends output alone for the number of figures put side by side, where a PDF
+# figure of a half of the text width is put in one column with its legend
+LEGEND_WIDTHS = {
+    "svg": {4: "316mm", 3: "316mm", 2: "316mm"},  # without margins of a slide
+    "pdf": {4: "506pt", 3: "506pt", 2: "acm"},  # the text width of acmart (sigconf, etc.)
+}
+
+# spaces between rows of legends output alone in the ratio to the font size (0.5 in matplotlib)
+LEGEND_ROW_SPACING = 0.2
+
+# a resolution to measure widths of legends, where glyphs are hardly rounded to pixels as in SVG/PDF
+LEGEND_DPI = 1200
+
+# default aspect ratios for each output format if a width is given by `--width`
+DEFAULT_ASPECTS = {"svg": 6 / 10.5, "pdf": 0.5}
 
 # default legend locations for each output format (slides share a legend output separately)
 DEFAULT_LEGENDS = {"svg": "none", "pdf": "top"}
@@ -1568,8 +1587,12 @@ def new_figure(
     plt.rcParams.update(style)
     if args.font_size is not None:
         plt.rcParams.update(scaled_font_sizes(style, args.font_size))
-    width = parse_length(args.width or DEFAULT_WIDTHS[args.format])
-    aspect = args.aspect or DEFAULT_ASPECTS[args.format]
+    if args.width:
+        width, aspect = args.width, DEFAULT_ASPECTS[args.format]
+    else:
+        width, aspect = ROW_SIZES[args.format][args.per_row]
+    width = parse_length(width)
+    aspect = args.aspect or aspect
     height = parse_length(args.height) if args.height else width * aspect
     return plt.subplots(figsize=(width, height))
 
@@ -2416,6 +2439,52 @@ def fit_figure(
     place_ylabel(fig, ax)
 
 
+def draw_legend_alone(
+    fig: Any,
+    handles: list[Any],
+    texts: list[str],
+    args: argparse.Namespace,
+) -> None:
+    """Draw a legend shared among figures in as few rows as fit in `LEGEND_WIDTHS`.
+
+    Entries are divided evenly into rows, and `--legend-ncol` fixes the number of columns.
+    """
+    count = len(handles)
+    limit = parse_length(LEGEND_WIDTHS[args.format][args.per_row])
+    rows = range(1, count + 1)
+    columns = [args.legend_ncol] if args.legend_ncol else [math.ceil(count / r) for r in rows]
+    margin = 2 * plt.rcParams["savefig.pad_inches"]
+    dpi = fig.dpi
+    fig.set_dpi(LEGEND_DPI)
+    for ncol in dict.fromkeys(columns):
+        legend = fig.legend(
+            handles,
+            texts,
+            loc="center",
+            ncol=ncol,
+            title=args.legend_title or None,
+            borderpad=0,  # no margins to stack legends (e.g., those of lines and boxes)
+            labelspacing=LEGEND_ROW_SPACING,
+        )
+        width = legend.get_window_extent(fig.canvas.get_renderer()).width / LEGEND_DPI + margin
+        if width <= limit or ncol == columns[-1]:
+            break
+        legend.remove()
+    fig.set_dpi(dpi)
+    if width > limit:
+        print(
+            f"WARNING: the legend in {args.output} is wider than {limit * 25.4:.0f} mm; shorten "
+            "names by --labels or reduce --legend-ncol",
+            file=sys.stderr,
+        )
+    elif ncol < count and not args.legend_ncol:
+        print(
+            f"NOTE: the legend is wrapped into {math.ceil(count / ncol)} rows in {args.output} "
+            "(fix it by --legend-ncol)",
+            file=sys.stderr,
+        )
+
+
 def save_figure(
     fig: Any,
     ax: Any,
@@ -2430,17 +2499,10 @@ def save_figure(
         handles, texts = proxies, [p.get_label() for p in proxies]
     bbox = None  # use `savefig.bbox` of the current style
     if args.legend_only:
-        # output only a legend in one row to share it among figures
+        # output only a legend to share it among figures
         plt.close(fig)
         fig = plt.figure(layout="none")
-        fig.legend(
-            handles,
-            texts,
-            loc="center",
-            ncol=args.legend_ncol or len(handles),
-            title=args.legend_title or None,
-            borderpad=0,  # no margins to stack legends (e.g., those of lines and boxes)
-        )
+        draw_legend_alone(fig, handles, texts, args)
         bbox = "tight"  # crop the figure to the legend
     elif args.series is not None and args.legend != "none":
         title = args.legend_title or None
@@ -3087,16 +3149,25 @@ def build_parser(
         "for scalability)",
     )
     parser.add_argument(
+        "--per-row",
+        type=int,
+        choices=list(ROW_SIZES["svg"]),
+        default=DEFAULT_PER_ROW,
+        help="the number of figures put side by side in a 16:9 slide (SVG) or the text width of "
+        "two-column papers (PDF), which gives the default size of figures "
+        f"(default: {DEFAULT_PER_ROW})",
+    )
+    parser.add_argument(
         "--width",
         help=f"a figure width with a unit (in, mm, cm, pt) or a preset {list(WIDTH_PRESETS)} "
-        f"(default: {', '.join(f'{v} for {k}' for k, v in DEFAULT_WIDTHS.items())})",
+        "(default: given by --per-row)",
     )
     parser.add_argument("--height", help="a figure height (default: width * aspect)")
     parser.add_argument(
         "--aspect",
         type=float,
-        help="height / width "
-        f"(default: {', '.join(f'{v:.3g} for {k}' for k, v in DEFAULT_ASPECTS.items())})",
+        help="height / width (default: given by --per-row, or "
+        f"{', '.join(f'{v:.3g} for {k}' for k, v in DEFAULT_ASPECTS.items())} with --width)",
     )
     font_sizes = ", ".join(f"{s['font.size']:g} for {k}" for k, s in FORMAT_STYLES.items())
     parser.add_argument(
@@ -3188,7 +3259,8 @@ def build_parser(
     parser.add_argument(
         "--legend-only",
         action="store_true",
-        help="output only a legend (in one row by default) to share it among figures",
+        help="output only a legend to share it among figures, which is wrapped if it is wider than "
+        "a slide (SVG), the text width of papers (PDF), or one column (PDF with --per-row 2)",
     )
     parser.add_argument(
         "--xtick-stride",

@@ -295,7 +295,7 @@ cpp-benchmark-plot results.csv -o fallback \
 
 ### Sharing Legends among Figures
 
-Output figures without legends and a legend in one row separately, and then arrange them in a paper or slides. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
+Output figures without legends and a legend separately, and then arrange them in a paper or slides. The legend is in one row if it fits in the width where figures are put side by side: 316 mm in slides (SVG), and the text width (506 pt) or one column (241 pt) with `--per-row 2` in papers (PDF). Otherwise, it is wrapped into as few rows as possible with a note to the standard error, and `--legend-ncol` fixes the number of columns. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
 
 ```bash
 # figures without legends
@@ -303,7 +303,7 @@ cpp-benchmark-plot results.csv -o throughput \
   -y throughput -x thread --legend none \
   --where skew=1.0
 
-# only a legend in one row
+# only a legend
 cpp-benchmark-plot results.csv -o legend \
   -y throughput -x thread --legend-only \
   --where skew=1.0
@@ -423,8 +423,16 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 
 - SVG figures are styled for slides (e.g., PowerPoint), and PDF figures for papers. SVG figures use a sans-serif font, larger fonts (16 pt for labels and 14 pt for ticks and legends), and thicker lines (including edges of markers). Their texts are converted into paths, so they look the same without the fonts but cannot be edited as texts.
 - `--font-size` changes the font size of labels (default: 16 pt for SVG and 8 pt for PDF), and those of ticks and legends are scaled in the same ratio and rounded to 0.5 pt (e.g., `--font-size 9` gives 8 pt ticks and legends). Annotations by `--annotate` are also scaled.
-- The default width is 10.5 cm for SVG figures (`--width slide`) and one column of ACM two-column formats for PDF figures (`--width acm`); use `--width ieee` or a length such as `--width 80mm`.
-- The height is `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width, or `--height`. The default size of SVG figures is thus 10.5 cm x 6 cm.
+- `--per-row` gives the size of figures by the number of them put side by side in a 16:9 slide (SVG) or the text width of two-column papers (PDF). Config files can switch it for all figures (e.g., `per_row: 3`) or each format (e.g., `svg: {per_row: 3}`).
+
+  | `--per-row` | SVG (slides) | PDF (papers) |
+  | :-- | --: | --: |
+  | 4 (default) | 78 mm x 60 mm | 42.5 mm x 25.5 mm |
+  | 3 | 105 mm x 60 mm | 57 mm x 31.4 mm |
+  | 2 | 158 mm x 80 mm | 84.8 mm x 42.4 mm (one column of ACM formats) |
+
+- `--width` overrides the width by a length (e.g., `--width 80mm`) or a preset (`acm` and `ieee` for one column of two-column formats, and `slide` for 10.5 cm). The height is then `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width. `--aspect` and `--height` can also be used with `--per-row` to change only the height.
+- Legends in narrow figures may be wider than them, so output legends separately (see [Sharing Legends among Figures](#sharing-legends-among-figures)) or reduce `--legend-ncol`.
 - SVG figures are output in just the size, in which labels and legends are fitted (axes shrink instead), so that they are easily aligned in slides. Axis labels longer than the axes are abbreviated and wrapped onto two lines as in PDF figures (see [Display Names](#display-names)); shorten labels (e.g., by `--ylabel` or `--labels`) or enlarge `--height` if they are still cut off. Figures too small to fit labels and legends in them result in errors.
 - Figures of the same size have axes of the same height (SVG) or the same margin above their axes (PDF) unless they have legends or x-axis labels on two lines, because the top of the y-axis is raised a little to keep its tick label inside of the axes (`--ymax` fixes the top and lowers the label instead). The widths of axes vary by labels.
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
