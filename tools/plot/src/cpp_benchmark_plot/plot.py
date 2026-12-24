@@ -1821,31 +1821,80 @@ def thin_log_ticks(
     return ticks[offset::stride]
 
 
+def log_multiples(
+    low: float,
+    high: float,
+    coeffs: Sequence[int] = range(1, 10),
+) -> list[float]:
+    """Return the multiples of powers of 10 in a range in ascending order."""
+    exps = range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1)
+    # parse decimal literals because products have errors (e.g., 3 * 10**-1 > 0.3)
+    ticks = [float(f"{c}e{e}") for e in exps for c in coeffs]
+    return [t for t in ticks if low <= t <= high]
+
+
+def widen_log_range(
+    low: float,
+    high: float,
+    fixed_low: bool,
+    fixed_high: bool,
+) -> tuple[float, float]:
+    """Widen the range of a log10-scale axis to have at least two multiples of powers of 10.
+
+    A range without multiples is widened to those on both sides (e.g., 1.1-1.4 to 1-2), and one
+    with a single multiple is widened to the nearer one (e.g., 1.5-2.8 to 1.5-3). Fixed limits
+    are kept, so the range may still have less than two multiples.
+    """
+    inside = log_multiples(low, high)
+    if len(inside) >= 2:
+        return low, high
+    around = log_multiples(low / 10, high * 10)
+    below = max(t for t in around if t < low)
+    above = min(t for t in around if t > high)
+    if inside and not fixed_low and not fixed_high:
+        fixed_low = above / high <= low / below
+        fixed_high = not fixed_low
+    return low if fixed_low else below, high if fixed_high else above
+
+
 def fill_log_ticks(
-    axis: Any,
+    ax: Any,
+    name: str,
+    args: argparse.Namespace,
 ) -> None:
     """Add ticks at 2 and 5 times powers of 10 if a log10-scale axis has less than two ticks.
 
-    If the axis still has less than two ticks, those at the other multiples (e.g., 0.6 and 0.7) are
-    also added, and thinned out if they are too many (see `thin_log_ticks`). Axes with other bases
-    are left as they are.
+    If the axis (`name` is x or y) still has less than two ticks, those at the other multiples
+    (e.g., 0.6 and 0.7) are also added, and thinned out if they are too many (see
+    `thin_log_ticks`). An axis too narrow even for them is widened (see `widen_log_range`) instead
+    of having finer labels (e.g., 1.1 and 1.2), which look like those of linear axes and
+    exaggerate small differences. Axes with other bases are left as they are.
 
     Labels are plain numbers (e.g., 0.5, 1, and 2) if all the ticks are in
     `PLAIN_LOG_TICK_RANGE`. Otherwise, they are written in scientific notation (e.g., 2×10^4) as
     matplotlib does for powers.
     """
+    axis = getattr(ax, f"{name}axis")
     if axis.get_scale() != "log" or axis.get_transform().base != 10:
         return
     low, high = sorted(axis.get_view_interval())
-    if low <= 0:
+    if low <= 0 or len(log_multiples(low, high, (1,))) >= 2:
         return
-    exps = range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1)
-    if sum(low <= 10**e <= high for e in exps) >= 2:
-        return
-    ticks = [c * 10**e for e in exps for c in (1, 2, 5) if low <= c * 10**e <= high]
+    fixed = [getattr(args, f"{name}{end}") is not None for end in ("min", "max")]
+    wide = widen_log_range(low, high, *fixed)
+    if wide != (low, high):
+        low, high = wide
+        getattr(ax, f"set_{name}lim")(low, high)
+    ticks = log_multiples(low, high, (1, 2, 5))
     if len(ticks) < 2:
-        multiples = [c * 10**e for e in exps for c in range(1, 10) if low <= c * 10**e <= high]
-        ticks = thin_log_ticks(multiples, ticks)
+        multiples = log_multiples(low, high)
+        if len(multiples) < 2:
+            print(
+                f"NOTE: the log-scale {name}-axis has less than two labels in {args.output} (fix "
+                f"it by --{name}min or --{name}max)",
+                file=sys.stderr,
+            )
+        ticks = thin_log_ticks(multiples, ticks) if multiples else []
     plain = all(PLAIN_LOG_TICK_RANGE[0] <= t <= PLAIN_LOG_TICK_RANGE[1] for t in ticks)
 
     def label(
@@ -2546,7 +2595,7 @@ def plot(
     if args.ymax is not None:
         label_clipped_bars(ax, all_bars)
     raise_lines(ax)
-    fill_log_ticks(ax.yaxis)
+    fill_log_ticks(ax, "y", args)
     ax.grid(axis="y", which="major")
     ax.grid(axis="y", which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -2625,8 +2674,8 @@ def plot_parametric(
     set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
     draw_reference_lines(ax, *lines)
     raise_lines(ax)
-    fill_log_ticks(ax.xaxis)
-    fill_log_ticks(ax.yaxis)
+    fill_log_ticks(ax, "x", args)
+    fill_log_ticks(ax, "y", args)
     ax.grid(which="major")
     ax.grid(which="minor", **minor_grid())
     ax.set_axisbelow(True)
