@@ -1,6 +1,6 @@
 # cpp-benchmark-plot
 
-`cpp-benchmark-plot` converts results of benchmarks with cpp-benchmark in CSV format into SVG or PDF figures for slides and papers.
+`cpp-benchmark-plot` converts results of benchmarks with cpp-benchmark in CSV format into SVG or PDF figures for slides and papers, and outputs their statistics as tables in CSV and Markdown formats.
 
 - [Installation](#installation)
 - [Input CSV Files](#input-csv-files)
@@ -11,6 +11,7 @@
     - [Timelines and Phases](#timelines-and-phases)
     - [Metrics on Both Axes](#metrics-on-both-axes)
     - [Sharing Legends among Figures](#sharing-legends-among-figures)
+- [Tables of Statistics](#tables-of-statistics)
 - [Outputting Figures at Once](#outputting-figures-at-once)
 - [Display Names](#display-names)
 - [Figure Styles](#figure-styles)
@@ -46,6 +47,8 @@ Scripts beside `pyproject.toml` can be run directly in the same environment with
 ## Input CSV Files
 
 Each row of input CSV files ends with four columns output by cpp-benchmark with `--csv`, to which benchmark scripts may prepend their own columns (e.g., implementations and the number of threads). [cpp-benchmark-measure](../measure) outputs such CSV files with headers. A `datetime` column (the date and time of each run output by cpp-benchmark-measure) is ignored.
+
+Files compressed by Zstandard (`.zst`) are read as they are. If a given file does not exist, the one with (or without) `.zst` is read instead, so that the same path (e.g., `results.csv`) can be used before and after cpp-benchmark-measure compresses it.
 
 | `metric`                      | `op`                                   | `stat`                        | `value` |
 | ----------------------------- | -------------------------------------- | ----------------------------- | ------- |
@@ -305,6 +308,26 @@ cpp-benchmark-plot results.csv -o legend \
   -y throughput -x thread --legend-only \
   --where skew=1.0
 ```
+
+## Tables of Statistics
+
+Statistics drawn in each figure are also output as tables in two formats, whose rows and series are in the same order as in the figure. Figures only with legends (`--legend-only`) have no tables.
+
+- `tab/csv` has CSV files to be processed by other software. Each row has a point (or a quantile of a box) with names in the input files, `mean`, `median`, `std`, `min`, `max`, and `count` of repeated results, and `unit`. Values are always in the base units (i.e., ops/s, ns, and B), and `unit` is empty for relative values (`--normalize`).
+- `tab/md` has Markdown files to be read by people. Values (chosen by `--agg`) are rounded to four significant digits in the unit of the figure with display names, and always have their errors regardless of error bars in the figure: standard deviations (e.g., `12.18 ± 0.25`), or minimum and maximum values with `--error-bar minmax`. Each row has an x value with a column for each series, or a box with a column for each quantile.
+
+With `--along`, both formats have a row for each point, and columns of CSV files are `x`, `x_std`, `x_min`, `x_max`, `x_count`, `y`, `y_std`, `y_min`, `y_max`, `y_count`, `x_unit`, and `y_unit`.
+
+Standard deviations of single runs are undefined, so they are empty in CSV files and `-` in Markdown files.
+
+The last directory named `fig` in an output path is replaced by `tab/csv` or `tab/md`. If there is no such directory, they are created beside the figure.
+
+| Figure                        | Tables                                                                |
+| :---------------------------- | :-------------------------------------------------------------------- |
+| `out/fig/zipf/throughput.svg` | `out/tab/csv/zipf/throughput.csv` and `out/tab/md/zipf/throughput.md` |
+| `throughput.svg`              | `tab/csv/throughput.csv` and `tab/md/throughput.md`                   |
+
+SVG and PDF figures with the same name share their tables, so the latter output overwrites the former.
 
 ## Outputting Figures at Once
 

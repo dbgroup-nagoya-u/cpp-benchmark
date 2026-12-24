@@ -67,6 +67,7 @@ cpp-benchmark-measure ./build/release/bench config.yaml -o trial.csv \
 
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
+- The output file is compressed by Zstandard after all the runs are completed (see [Output CSV Files](#output-csv-files)).
 - `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement. It also shows the number of runs for each parameter varied one at a time.
 - `--set NAME=VALUE` overrides a value in the config file without editing it, where `VALUE` is in YAML (e.g., `'num_thread=[1, 2]'` for a list and `retry=` for an empty string). `NAME` is a parameter in `params`, a CLI option, or another top-level key (e.g., `repeat`). Values of a parameter with `path` are replaced, and those of the other parameters (e.g., templates) are selected by their names (e.g., `workload=[a, c]`). Parameters and CLI options with `default` are fixed to the given values.
 - Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
@@ -205,6 +206,12 @@ The above config file varies `num_thread` with `write_ratio` of 0.05 and 0.5 and
 - Parameters and CLI options with `default` can list competitors measured while they are varied with the key of competitors (e.g., `competitors: [b_tree]` for an option used only by some of them). The other competitors are measured with their defaults, and results of each competitor are skipped only if they were measured before.
 
 ## Output CSV Files
+
+Results are output to a CSV file as it is during measurement, and it is replaced with a compressed file (e.g., `results.csv` with `results.csv.zst`) after all the runs are completed, so that raw data can be kept in small files. The compressed file is checked to have the same content before the CSV file is removed.
+
+- Files are not compressed if some runs failed or measurement was interrupted. `--resume` compresses them after completing the remaining runs.
+- `--append` restores the CSV file from the compressed one, which is kept until it is replaced after the added measurement.
+- cpp-benchmark-plot reads both of them. Use `zstd -dc results.csv.zst` (or `zstdcat`) to see results with other tools.
 
 Each row consists of `datetime`, the parameters, CLI options, and `cpus` in lexicographical order of their names, and the four columns output by cpp-benchmark with `--csv` (e.g., `datetime,cpus,num_thread,skew,write_ratio,metric,op,stat,value`). The order does not depend on config files, so that results of equivalent config files can be added to the same CSV file with `--append`.
 

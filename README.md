@@ -351,7 +351,7 @@ This benchmarker is designed to compare the relative performance of operations w
 
 ## Plotting Results
 
-[`tools/plot`](tools/plot) provides a Python package to convert results in CSV format (`--csv`) into SVG or PDF figures for slides and papers. See [its README](tools/plot/README.md) for details.
+[`tools/plot`](tools/plot) provides a Python package to convert results in CSV format (`--csv`) into SVG or PDF figures for slides and papers with tables of their statistics (CSV and Markdown). See [its README](tools/plot/README.md) for details.
 
 ## Acknowledgments
 

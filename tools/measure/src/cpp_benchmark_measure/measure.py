@@ -24,7 +24,8 @@ lexicographical order, and `metric,op,stat,value` output by the binary. Paramete
 options with defaults are varied one at a time, while the others are fixed to their defaults.
 
 Examples:
-  # measure with a config file and output results to a CSV file
+  # measure with a config file and output results to a CSV file, which is compressed into
+  # results.csv.zst after all the runs are completed
   %(prog)s ./build/bench config.yaml -o results.csv
 
   # add results to an existing CSV file (its header must match)
@@ -56,6 +57,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,14 +66,23 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, TextIO
+from typing import IO, Any, TextIO
 
 import yaml
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
 
 DESCRIPTION = __doc__
 
 # keys of a config file other than CLI options of a benchmark binary
 CONFIG_KEYS = {"template", "params", "repeat"}
+
+# a suffix added to output files compressed after measurement and their compression level
+COMPRESSED_SUFFIX = ".zst"
+COMPRESSION_LEVEL = 10
 
 # CLI options that cannot be given by config files
 RESERVED_OPTIONS = {
@@ -839,10 +850,97 @@ def csv_row(values: list[str]) -> str:
     return buf.getvalue()
 
 
+def compressed_path(path: Path) -> Path:
+    return path.with_name(path.name + COMPRESSED_SUFFIX)
+
+
+def sync_directory(path: Path) -> None:
+    """Make changes of names in a directory persistent."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def file_digest(file: IO[bytes]) -> str:
+    return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def has_prefix(file: IO[bytes], prefix: IO[bytes]) -> bool:
+    """Return True if a file starts with the content of another one."""
+    while block := prefix.read(1 << 20):
+        if file.read(len(block)) != block:
+            return False
+    return True
+
+
+def compress_output(path: Path) -> None:
+    """Replace an output file with a compressed one after checking that it can be restored.
+
+    An existing compressed file is replaced only if the output file has all of its results.
+    """
+    target = compressed_path(path)
+    temp = target.with_name(target.name + ".tmp")
+    options = {
+        zstd.CompressionParameter.compression_level: COMPRESSION_LEVEL,
+        zstd.CompressionParameter.checksum_flag: 1,
+    }
+    try:
+        if target.exists():
+            with path.open("rb") as src, zstd.open(target, "rb") as previous:
+                if not has_prefix(src, previous):
+                    raise ConfigError(
+                        f"{path} is not compressed because {target} has other results"
+                    )
+        with path.open("rb") as src, temp.open("wb") as dst:
+            with zstd.open(dst, "wb", options=options) as out:
+                shutil.copyfileobj(src, out)
+            dst.flush()
+            os.fsync(dst.fileno())
+        with path.open("rb") as src, zstd.open(temp, "rb") as restored:
+            if file_digest(src) != file_digest(restored):
+                raise ConfigError(f"{path} was not compressed correctly (it is kept as it is)")
+        temp.replace(target)
+        sync_directory(path.parent)
+        path.unlink()
+    except (OSError, EOFError, zstd.ZstdError) as e:
+        raise ConfigError(f"cannot compress {path} (it is kept as it is): {e}") from e
+    finally:
+        temp.unlink(missing_ok=True)
+    log(f"NOTE: results were compressed into {target}")
+
+
+def restore_output(path: Path) -> None:
+    """Restore an output file from a compressed one, which is kept until compressed again."""
+    source = compressed_path(path)
+    temp = path.with_name(path.name + ".tmp")
+    try:
+        with zstd.open(source, "rb") as src, temp.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        temp.replace(path)
+    except (OSError, EOFError, zstd.ZstdError) as e:
+        raise ConfigError(f"cannot decompress {source}: {e}") from e
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def open_output(path: Path | None, header: str, append: bool) -> tuple[TextIO, bool]:
-    """Open an output file, and return it with a flag for writing the header."""
+    """Open an output file, and return it with a flag for writing the header.
+
+    An output file compressed after the previous measurement is restored to add results.
+    """
     if path is None:
         return sys.stdout, True
+    if compressed_path(path).exists():
+        if not append:
+            raise ConfigError(
+                f"{compressed_path(path)} already exists; use --append to add results"
+            )
+        if not path.exists() or path.stat().st_size == 0:
+            restore_output(path)
     if path.exists() and path.stat().st_size > 0:
         if not append:
             raise ConfigError(f"{path} already exists; use --append to add results")
@@ -1192,7 +1290,11 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
     parser.add_argument("bench_bin", type=Path, help="a benchmark binary")
     parser.add_argument("config", type=Path, help="a config file of measurement")
     parser.add_argument(
-        "-o", "--output", type=Path, help="an output CSV file (default: standard output)"
+        "-o",
+        "--output",
+        type=Path,
+        help="an output CSV file (default: standard output), which is compressed into "
+        f"<output>{COMPRESSED_SUFFIX} after all the runs are completed",
     )
     parser.add_argument(
         "--append",
@@ -1267,10 +1369,20 @@ def start(
                 out.flush()
             size = os.fstat(out.fileno()).st_size
             journal.write("plan", **plan, args=argv, csv_size=size)
-            return measure(bench_bin, config, runs, out, log, journal)
+            failed = measure(bench_bin, config, runs, out, log, journal)
+            finish_output(output, failed)
+            return failed
     finally:
         if out is not sys.stdout:
             out.close()
+
+
+def finish_output(output: Path, failed: int) -> None:
+    """Compress an output file unless some runs failed, which `--resume` runs again."""
+    if failed == 0:
+        compress_output(output)
+    else:
+        log(f"NOTE: {output} is not compressed because of failed runs (--resume runs them again)")
 
 
 def prepare_resume(output: Path, plan: dict[str, Any]) -> tuple[Progress, int]:
@@ -1280,6 +1392,9 @@ def prepare_resume(output: Path, plan: dict[str, Any]) -> tuple[Progress, int]:
     if progress is None:
         raise ConfigError(f"cannot resume without a log of measurement: {path}")
     check_plan(path, progress, plan)
+    completed = len(progress.done) == plan["total"]
+    if completed and not output.exists() and compressed_path(output).exists():
+        return progress, progress.csv_size  # already compressed
     return progress, check_output(output, progress)
 
 
@@ -1296,13 +1411,17 @@ def resume(
         progress, size = prepare_resume(output, plan)  # no longer changed by the others
         log(f"NOTE: resuming {output}: {progress.summary()}")
         if len(progress.done) == plan["total"]:
+            if output.exists():  # interrupted before compression
+                compress_output(output)
             return 0
         journal.drop_torn_record()
         with output.open("a") as out:
             out.truncate(size)  # remove results of the interrupted run
             os.fsync(out.fileno())
             journal.write("resume")
-            return measure(bench_bin, config, runs, out, log, journal, progress.done)
+            failed = measure(bench_bin, config, runs, out, log, journal, progress.done)
+            finish_output(output, failed)
+            return failed
 
 
 def main(
@@ -1320,6 +1439,8 @@ def main(
     for name in ("append", "resume"):
         if getattr(args, name) and args.output is None:
             parser.error(f"--{name} requires -o")
+    if args.output is not None and args.output.suffix == COMPRESSED_SUFFIX:
+        args.output = args.output.with_suffix("")  # compressed after measurement
     if args.append and args.resume:
         parser.error("--append and --resume cannot be used together")
     try:

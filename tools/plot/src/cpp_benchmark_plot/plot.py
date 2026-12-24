@@ -16,6 +16,8 @@
 
 """Plot results of benchmarks with cpp-benchmark in CSV format as SVG or PDF figures.
 
+Statistics drawn in each figure are also output as tables in CSV and Markdown formats.
+
 Each row of the CSV files ends with four columns output by cpp-benchmark with `--csv`
 (`metric,op,stat,value`), to which benchmark scripts may prepend their own columns (e.g.,
 implementations and the number of threads). The names of columns are given by a header of the
@@ -101,6 +103,11 @@ from matplotlib.ticker import (  # noqa: E402
 )
 from matplotlib.transforms import ScaledTranslation  # noqa: E402
 
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
+
 ################################################################################
 # Constants
 ################################################################################
@@ -167,6 +174,18 @@ RSS = "RSS"
 
 # formats of output files (the first one is the default)
 OUTPUT_FORMATS = ["svg", "pdf"]
+
+# a suffix of input files compressed by Zstandard
+COMPRESSED_SUFFIX = ".zst"
+
+# a directory of figures in output paths, which is replaced for tables (see `table_path`)
+FIGURE_DIR = "fig"
+
+# a directory of tables, which has a directory for each format (i.e., `csv` and `md`)
+TABLE_DIR = "tab"
+
+# the number of significant digits of values in Markdown tables
+TABLE_DIGITS = 4
 
 # preset figure widths (the width of one column in two-column formats or a figure in a slide)
 WIDTH_PRESETS = {
@@ -956,6 +975,37 @@ def column_names(
     raise ValueError(f"cannot detect columns from {count} columns; use --columns")
 
 
+def resolve_input(
+    path: Path,
+) -> Path:
+    """Return a path of an input file, which may be compressed (`.zst`) or not.
+
+    If there is no such file, the other one is used, so that figures can be output by the same
+    path during and after measurement by cpp-benchmark-measure.
+    """
+    if path.exists():
+        return path
+    if path.suffix == COMPRESSED_SUFFIX:
+        other = path.with_suffix("")
+    else:
+        other = path.with_name(path.name + COMPRESSED_SUFFIX)
+    return other if other.exists() else path
+
+
+def read_rows(
+    path: Path,
+) -> pd.DataFrame:
+    """Read rows of a CSV file as texts without regarding the first one as a header."""
+    path = resolve_input(path)
+    if path.suffix != COMPRESSED_SUFFIX:
+        return pd.read_csv(path, header=None, dtype=str)
+    try:
+        with zstd.open(path, "rb") as f:
+            return pd.read_csv(f, header=None, dtype=str)
+    except (EOFError, zstd.ZstdError) as e:
+        raise ValueError(f"cannot decompress {path}: {e}") from e
+
+
 def load_results(
     paths: list[Path],
     columns: list[str] | None,
@@ -968,7 +1018,7 @@ def load_results(
     """
     frames = []
     for path in paths:
-        df = pd.read_csv(path, header=None, dtype=str)
+        df = read_rows(path)
         header = None
         if len(df) > 0 and df.iloc[0, -len(CORE_COLUMNS) :].tolist() == CORE_COLUMNS:
             header = df.iloc[0].tolist()
@@ -1247,7 +1297,7 @@ def aggregate(
     grouped = df.groupby(keys, sort=False, dropna=dropna)["value"]
     result = grouped.agg(["mean", "median", "std", "min", "max", "count"]).reset_index()
     result["y"] = result[method]
-    result["std"] = result["std"].fillna(0.0)
+    result["std"] = result["std"].fillna(0.0)  # for error bars (see `undefined_std`)
     return result
 
 
@@ -2690,6 +2740,238 @@ def plot_parametric(
 
 
 ################################################################################
+# Tables
+################################################################################
+
+
+def table_path(
+    output: Path,
+    fmt: str,
+) -> Path:
+    """Return a path of a table in a format (`csv` or `md`) for an output path of a figure.
+
+    The last directory named `fig` in the path is replaced by `tab/<fmt>` (e.g.,
+    `out/fig/zipf/throughput.svg` gives `out/tab/csv/zipf/throughput.csv`). `tab/<fmt>` is
+    created beside the figure if there is no such directory.
+    """
+    parts = list(output.parent.parts)
+    pos = len(parts)
+    if FIGURE_DIR in parts:
+        pos -= parts[::-1].index(FIGURE_DIR) + 1
+    return Path(*parts[:pos], TABLE_DIR, fmt, *parts[pos + 1 :], f"{output.stem}.{fmt}")
+
+
+def undefined_std(
+    data: pd.DataFrame,
+    std: str = "std",
+    count: str = "count",
+) -> pd.DataFrame:
+    """Remove standard deviations of single runs, which are not zero but undefined."""
+    return data.assign(**{std: data[std].where(data[count] > 1)})
+
+
+def format_cell(
+    row: Mapping[str, Any],
+    cols: tuple[str, str, str, str],
+    factor: float,
+    method: str,
+) -> str:
+    """Format a value in `cols` (value, std, min, and max columns) with its error.
+
+    The value has `TABLE_DIGITS` significant digits, and its error has the same decimal places.
+    The error is a standard deviation unless `method` is `minmax`.
+    """
+    value, std, low, high = (row[c] / factor for c in cols)
+    magnitude = math.floor(math.log10(abs(value))) if value != 0 else 0
+    digits = max(0, TABLE_DIGITS - 1 - magnitude)
+    if method == "minmax":
+        return f"{value:.{digits}f} ({low:.{digits}f} to {high:.{digits}f})"
+    return f"{value:.{digits}f} ± {'-' if math.isnan(std) else f'{std:.{digits}f}'}"
+
+
+def markdown_table(
+    header: list[str],
+    rows: list[list[str]],
+    num_keys: int,
+) -> str:
+    """Return a Markdown table padded to be readable as a text.
+
+    The first `num_keys` columns are aligned to the left, and the others (values) to the right.
+    """
+    table = [[cell.replace("|", "\\|") for cell in row] for row in [header, *rows]]
+    widths = [max(3, *(len(cell) for cell in col)) for col in zip(*table, strict=True)]
+    lines = [
+        [
+            c.ljust(w) if i < num_keys else c.rjust(w)
+            for i, (c, w) in enumerate(zip(row, widths, strict=True))
+        ]
+        for row in table
+    ]
+    rule = [
+        ":" + "-" * (w - 1) if i < num_keys else "-" * (w - 1) + ":" for i, w in enumerate(widths)
+    ]
+    return "".join(f"| {' | '.join(line)} |\n" for line in [lines[0], rule, *lines[1:]])
+
+
+def output_tables(
+    args: argparse.Namespace,
+    data: pd.DataFrame,
+    title: str,
+    table: str,
+) -> None:
+    """Output statistics as a CSV file for other software and a Markdown file for reading."""
+    counts = data[[c for c in ("count", "x_count", "y_count") if c in data.columns]]
+    low, high = int(counts.min().min()), int(counts.max().max())
+    runs = f"{low}" if low == high else f"{low} to {high}"
+    error = "(min to max)" if args.error_bar == "minmax" else "± standard deviation"
+    notes = f"- Values: {args.agg} {error} of {runs} run{'' if high == 1 else 's'}"
+    if args.where:
+        notes += f"\n- Conditions: {', '.join(f'`{c}`' for c in args.where)}"
+    for fmt in ("csv", "md"):
+        path = table_path(args.output, fmt)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "csv":
+            data.to_csv(path, index=False)
+        else:
+            path.write_text(f"# {title}\n\n{notes}\n\n{table}", encoding="utf-8")
+
+
+def tabulate(
+    data: pd.DataFrame,
+    args: argparse.Namespace,
+    y: MetricSpec,
+    labels: dict[str, dict[Any, Any]],
+) -> None:
+    """Output tables of aggregated results drawn by `plot` in the same order and unit.
+
+    CSV files have a row for each point (or quantile of a box) with values in the base unit
+    (e.g., ops/s), which is given by the `unit` column (empty for relative values). Markdown
+    files have a row for each x value and a column for each series, or a row for each box and a
+    column for each quantile, with values in the unit of the figure.
+    """
+    data = undefined_std(data)
+
+    # order x values and series as in the figure
+    x_order, drawn = [], data
+    if args.series_hline is not None:
+        keys = [args.x] + ([args.series] if args.series is not None else [])
+        drawn, baselines = split_series_baselines(data, args.series_hline, keys)
+        # series only with baselines are not drawn
+        if args.series is not None:
+            baselines = baselines[baselines[args.series].isin(drawn[args.series])]
+        x_order = list(baselines[args.x].unique())
+        data = pd.concat([baselines, drawn])
+    x_values = list(drawn[args.x].unique())
+    x_names = {}
+    if args.kind in ("bar", "box") and args.series is None:
+        x_order += order_series(x_values, labels, args.ablation)[0]
+        x_names = labels["series"]
+    else:
+        x_order += order_x_values(x_values, args.x, args.where)
+    drawn, series_col, series_values, _ = assign_series(drawn, args, labels)
+    if args.series is None:
+        data = data.assign(**{series_col: ""})
+    factor, unit = 1.0, None
+    if args.normalize is None:
+        factor, unit = choose_unit(y.unit, drawn["y"].abs().max(), args.yunit)
+
+    # sort results in the order, where None is for empty x values of baselines (NaN != NaN)
+    x_ids = {None if pd.isna(v) else v: i for i, v in enumerate(x_order)}
+    is_box = args.kind == "box"
+    if is_box:
+        hits = [np.isclose(data[PERCENTILE], q) for q in args.box_quantiles]
+        data = data[np.logical_or.reduce(hits)]
+    data = data.assign(
+        _x=[x_ids[None if pd.isna(v) else v] for v in data[args.x]],
+        _s=data[series_col].map(series_values.index),
+    ).sort_values(["_s", "_x", *([PERCENTILE] if is_box else [])])
+
+    # a Markdown table
+    axis = labels["axis"]
+    if args.x == PERCENTILE:
+        x_texts = [format_percent(v) for v in x_order]
+    else:
+        x_texts = [display_name(v, x_names) or "none" for v in x_order]
+    series_names = [display_name(s, labels["series"]) for s in series_values]
+    x_label = args.xlabel or axis.get(args.x, args.x)
+    name = axis.get("y", y.label)
+    if unit is None:
+        title = args.ylabel or relative_label(name, args, labels["series"], axis)
+    else:
+        title = args.ylabel or y_label(name, unit, args)
+    cells = {}
+    for row in data.to_dict("records"):
+        key = (row["_x"], row["_s"], *([row[PERCENTILE]] if is_box else []))
+        cells[key] = format_cell(row, ("y", "std", "min", "max"), factor, args.error_bar)
+    if is_box:
+        quantiles = sorted(data[PERCENTILE].unique())
+        header = [x_label, *(f"P{format_percent(q)}" for q in quantiles)]
+        rows = []
+        for i, x_text in enumerate(x_texts):
+            for j, series_name in enumerate(series_names):
+                values = [cells.get((i, j, q), "-") for q in quantiles]
+                if any(v != "-" for v in values):
+                    rows.append([x_text, *([series_name] if args.series else []), *values])
+        if args.series is not None:
+            header.insert(1, axis.get(args.series, args.series))
+    else:
+        header = [x_label, *(series_names if args.series is not None else [title])]
+        rows = [
+            [x_text, *(cells.get((i, j), "-") for j in range(len(series_names)))]
+            for i, x_text in enumerate(x_texts)
+        ]
+    num_keys = 2 if is_box and args.series is not None else 1
+
+    drop = ["y", "_x", "_s", *(["_series"] if args.series is None else [])]
+    base_unit = "" if unit is None else UNITS[y.unit][0][1]
+    data = data.drop(columns=drop).assign(unit=base_unit)
+    output_tables(args, data, title, markdown_table(header, rows, num_keys))
+
+
+def tabulate_parametric(
+    data: pd.DataFrame,
+    args: argparse.Namespace,
+    x: MetricSpec,
+    y: MetricSpec,
+    labels: dict[str, dict[Any, Any]],
+) -> None:
+    """Output tables of metrics on both axes drawn by `plot_parametric`.
+
+    Both the files have a row for each point, and units of values are the same as those of
+    `tabulate`.
+    """
+    data, series_col, series_values, _ = assign_series(data, args, labels)
+    data = undefined_std(undefined_std(data), "x_std", "x_count")
+    data = data.assign(_s=data[series_col].map(series_values.index))
+    data = data.sort_values(["_s", args.along])
+
+    axis = labels["axis"]
+    x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
+    y_factor, y_unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
+    x_label = args.xlabel or f"{axis.get('x', x.label)} [{x_unit}]"
+    ylabel = args.ylabel or y_label(axis.get("y", y.label), y_unit, args)
+    has_series = args.series is not None
+    header = [axis.get(args.along, args.along), x_label, ylabel]
+    if has_series:
+        header.insert(0, axis.get(args.series, args.series))
+    rows = [
+        [
+            *([display_name(row[series_col], labels["series"])] if has_series else []),
+            format_value(row[args.along]),
+            format_cell(row, ("x", "x_std", "x_min", "x_max"), x_factor, args.error_bar),
+            format_cell(row, ("y", "std", "min", "max"), y_factor, args.error_bar),
+        ]
+        for row in data.to_dict("records")
+    ]
+
+    data = data.drop(columns=["_s", *([] if has_series else ["_series"])])
+    data = data.rename(columns={f: f"y_{f}" for f in ("std", "min", "max", "count")})
+    data = data.assign(x_unit=UNITS[x.unit][0][1], y_unit=UNITS[y.unit][0][1])
+    table = markdown_table(header, rows, 2 if has_series else 1)
+    output_tables(args, data, f"{ylabel} vs. {x_label}", table)
+
+
+################################################################################
 # Main
 ################################################################################
 
@@ -2701,12 +2983,19 @@ def build_parser(
     parser = argparse.ArgumentParser(
         description=profile.description, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("csv", nargs="*", type=Path, help="CSV files of benchmark results")
+    parser.add_argument(
+        "csv",
+        nargs="*",
+        type=Path,
+        help="CSV files of benchmark results, which may be compressed by Zstandard (.zst)",
+    )
     parser.add_argument(
         "-o",
         "--output",
         type=Path,
-        help="an output file, whose extension is appended according to --format if omitted",
+        help="an output file, whose extension is appended according to --format if omitted "
+        f"(tables are output to {TABLE_DIR}/csv and {TABLE_DIR}/md, which replace the directory "
+        f"'{FIGURE_DIR}' in the path if any)",
     )
     parser.add_argument(
         "--format",
@@ -3080,7 +3369,10 @@ def merge_metrics(
     """
     rows = pd.concat([xs[keys], ys[keys]]).drop_duplicates()
     data = rows.merge(xs, on=keys, how="left").merge(ys, on=keys, how="left")
-    for spec, cols in ((x, ["x", "x_std", "x_min", "x_max"]), (y, ["y", "std", "min", "max"])):
+    for spec, cols in (
+        (x, ["x", "x_std", "x_min", "x_max", "x_count"]),
+        (y, ["y", "std", "min", "max", "count"]),
+    ):
         if spec.zero_if_missing:
             data[cols] = data[cols].fillna(0.0)
     return data.dropna().reset_index(drop=True)
@@ -3172,7 +3464,10 @@ def output_figure(
     cache: dict[Any, Any],
     profile: Profile,
 ) -> None:
-    """Output a figure specified by parsed arguments (loaded results and labels are cached)."""
+    """Output a figure specified by parsed arguments and tables of its statistics.
+
+    Loaded results and labels are cached. Figures only with legends have no tables.
+    """
     op_as_key = OP in (args.x, args.series, args.along)
     series = [args.series] if args.series is not None else []
     labels_key = ("labels", args.labels)
@@ -3199,14 +3494,16 @@ def output_figure(
             data = normalize(data, args.normalize, keys).dropna(subset=keys)
         if args.print_data:
             print(data.drop(columns="y").to_string(index=False))
-        plot(data, args, y, labels, reference_lines(filtered, args))
+        plot(data.copy(), args, y, labels, reference_lines(filtered, args))
+        if not args.legend_only:
+            tabulate(data, args, y, labels)
     else:
         x = parse_metric_spec(args.x, None, args.kind, op_as_key, profile, "-x")
         y = parse_metric_spec(args.y, None, args.kind, op_as_key, profile)
         keys = [args.along, *series]
-        stats = ["y", "std", "min", "max"]
+        stats = ["y", "std", "min", "max", "count"]
         xs = aggregate(filter_data(df, x, keys, args), keys, args.agg)[keys + stats]
-        xs = xs.rename(columns={"y": "x", "std": "x_std", "min": "x_min", "max": "x_max"})
+        xs = xs.rename(columns={"y": "x"} | {f: f"x_{f}" for f in stats[1:]})
         filtered = filter_data(df, y, keys, args)
         ys = aggregate(filtered, keys, args.agg)[keys + stats]
         data = merge_metrics(xs, ys, keys, x, y)
@@ -3214,7 +3511,9 @@ def output_figure(
             raise ValueError("no results have both metrics of -x and -y")
         if args.print_data:
             print(data.to_string(index=False))
-        plot_parametric(data, args, x, y, labels, reference_lines(filtered, args))
+        plot_parametric(data.copy(), args, x, y, labels, reference_lines(filtered, args))
+        if not args.legend_only:
+            tabulate_parametric(data, args, x, y, labels)
 
 
 ################################################################################
