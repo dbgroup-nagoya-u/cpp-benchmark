@@ -2335,6 +2335,7 @@ def save_figure(
             loc="center",
             ncol=args.legend_ncol or len(handles),
             title=args.legend_title or None,
+            borderpad=0,  # no margins to stack legends (e.g., those of lines and boxes)
         )
         bbox = "tight"  # crop the figure to the legend
     elif args.series is not None and args.legend != "none":
