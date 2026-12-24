@@ -2261,10 +2261,12 @@ def keep_top_label_inside(
 ) -> None:
     """Keep the top tick label of the y-axis below the top of the axes.
 
-    Constrained layout shrinks the axes if the label is beyond their top, so the heights of axes
-    would vary among figures. The top of the axis is raised a little for the label, or the label
-    is lowered if the top is given by `--ymax`.
+    If the label is beyond the top, constrained layout shrinks the axes, and the other figures
+    (cropped to their contents) become higher, so figures would not be aligned side by side. The
+    top of the axis is raised a little for the label, or the label is lowered if the top is given
+    by `--ymax`.
     """
+    constrained = isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine)
     transform = ax.yaxis.get_transform()
     for _ in range(3):  # ticks may change with the height of the axes
         fig.draw_without_rendering()
@@ -2282,10 +2284,12 @@ def keep_top_label_inside(
             offset = ScaledTranslation(0, -excess / fig.dpi, fig.dpi_scale_trans)
             tick.label1.set_transform(tick.label1.get_transform() + offset)
             return
-        # place the tick below the top by the upper half of the label in the enlarged axes
+        # place the tick below the top by the upper half of the label in the axes, which are
+        # enlarged by constrained layout when the label gets inside
+        height = axes.height + (excess if constrained else 0)
         start, loc = transform.transform([low, tick.get_loc()])
         position = ax.transData.transform((0, tick.get_loc()))[1]
-        ratio = 1 - (label_top - position) / (axes.height + excess)
+        ratio = 1 - (label_top - position) / height
         if ratio <= 0:
             return  # too small axes
         ax.set_ylim(top=transform.inverted().transform([start + (loc - start) / ratio])[0])
@@ -2301,13 +2305,11 @@ def fit_figure(
     """Fit axis labels and ticks into the axes (`xticks` is None for metrics on the x-axis)."""
     if ax.get_yscale() == "linear":
         refine_linear_yaxis(fig, ax, args)
-    constrained = isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine)
-    if constrained:
-        keep_top_label_inside(fig, ax, args)  # fix the height before fitting the y-axis label
+    keep_top_label_inside(fig, ax, args)  # fix the height before fitting the y-axis label
     laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
     if xticks is not None:
         thin_xticks(fig, ax, xticks, args, laid_out)
-    if constrained:
+    if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
         freeze_ticks(fig, ax)
     place_ylabel(fig, ax)
 
