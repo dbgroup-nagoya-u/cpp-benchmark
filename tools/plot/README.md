@@ -365,20 +365,23 @@ cpp-benchmark-plot --config figures.yaml --format svg
 
 ## Display Names
 
-A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, line styles, and hatches) among figures. Up to 16 series have distinct styles (see [Figure Styles](#figure-styles)), so series 16 positions apart share a style and should not be compared in the same figures. Series not in this file follow them in order of appearance (numbers in ascending order), and start from the first style if none of the series are in this file (e.g., `--series page_size`). Axis labels in this file override those of a profile.
+A YAML file given by `--labels` renames series values and axes. The order of series in this file also fixes their order and styles (colors, markers, line styles, and hatches) among figures. Up to 16 series (or groups, see below) have distinct styles (see [Figure Styles](#figure-styles)), so those 16 positions apart share a style and should not be compared in the same figures. Series not in this file follow them in order of appearance (numbers in ascending order), and start from the first style if none of the series are in this file (e.g., `--series page_size`). Axis labels in this file override those of a profile.
 
-Related series can be grouped under a heading in `series` (e.g., variants of an implementation), and those in a group share a color and differ in markers, line styles, and hatches (see [Figure Styles](#figure-styles)). A heading is not a series value, and groups cannot be nested. A group counts as a single entry for colors, so the example below uses four colors for five series.
+Related series can be grouped under a heading in `series` (e.g., variants of an implementation). A heading is not a series value, and groups cannot be nested. A group counts as a single entry for styles, so the example below uses four styles for five series, and adding variants to a group does not change styles of the others. The same file is used for two kinds of figures:
 
-Styles start from the first series in this file by default. `first` in `styles` makes another series (or the first series of a group given by its heading) have the first style (i.e., blue with circles) without changing the order of series in legends and drawing (later series are drawn over earlier ones), e.g., to emphasize a proposed method drawn last. The other series keep their order from the head: the first group other than that of `first` has the second color, and the first series other than `first` has the second marker and line style (`--markers serial`). With `--markers group`, the position of `first` in its group is moved to the head in all the groups with that position (e.g., the last series of every group has circles and solid lines if `first` is the last one in its group).
+- Comparison among groups (default): each series has the style of its group, so only one series in each group (e.g., the best variant selected by `--where`) can be drawn in a figure. Drawing two or more results in an error.
+- Ablation studies (`--ablation`, or `ablation: true` for each figure in a config file): series in a group share the color and the marker of the group, and differ in filling, line styles, and hatches. The last series in each group is the most emphasized (e.g., a proposed method with all the optimizations), so list the others before it. Up to five series in a group have distinct styles.
+
+Styles start from the first entry in this file by default. `first` in `styles` makes the group of another series (or a group given by its heading) have the first style (i.e., blue with circles) without changing the order of series in legends and drawing (later series are drawn over earlier ones), e.g., to emphasize a proposed method drawn last. The other groups keep their order from the head (e.g., the first group other than that of `first` has the second style).
 
 ```yaml
 series:
   b-tree: B$^+$-tree
   masstree-beta: Masstree
   yakushima: Yakushima
-  masstree-x:  # a group of series sharing a color (the heading is not drawn)
-    masstree-x-omcs: Masstree (X, OMCS)
+  masstree-x:  # a group of variants (the heading is not drawn), where the last one is emphasized
     masstree-x-opt: Masstree (X, Opt.)
+    masstree-x-omcs: Masstree (X, OMCS)
 axis:
   thread: Number of threads
   x: Read throughput  # the x-axis label of a metric with `--along` (without units)
@@ -387,7 +390,7 @@ abbreviations:  # words replaced in axis labels longer than the axes
   latency: lat.
   throughput: thr.
 styles:
-  first: masstree-x-omcs  # a series with the first style (default: the first series)
+  first: masstree-x-omcs  # a series whose group has the first style (default: the first entry)
 ```
 
 Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output only for PDF figures (fix it by `--xlabel` or `--ylabel`), because labels are often wrapped in SVG figures with large fonts. A warning is output if a label is still longer than the axes after that. Labels of the y-axis can also use the space beside tick labels of the x-axis: those longer than the axes are aligned with the top of the axes and extended to the bottom of the tick labels, and only those longer than that are abbreviated and wrapped.
@@ -409,7 +412,16 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 - `--logy` uses a log10-scale y-axis (give a base to change it, e.g., `--logy 2`), which is the default for latency distribution and box plots; disable it by `--no-logy`. Narrow axes with less than two powers of 10 also have labels at 2 and 5 times powers of 10, and at the other multiples (e.g., 0.6 and 0.7) if they have less than two labels. Those at the other multiples are thinned out at regular intervals if there are more than five labels (e.g., 0.5, 0.7, and 0.9 among 0.4, 0.5, ..., 0.9).
 - Series are colored by the Okabe-Ito palette (with gray instead of yellow) and also distinguished by markers, line styles, and hatches for grayscale printing. Bars and boxes are filled with 80% of the colors (`FILL_RATIO`) and markers with 70% (`MARKER_FILL_RATIO`) to lighten them, so that shapes of markers are visible on lines.
 - Up to 16 series (or groups, see below) have distinct styles. The first eight series use the eight colors, and the next eight series reuse them with other markers, the opposite filling of markers (filled or hollow), shifted line styles, and other hatches, where their bars and boxes are white and hatched in the colors. Further series repeat the 16 styles.
-- Series in a group of `--labels` (see [Display Names](#display-names)) share only the color of the group, which is chosen by the position of the group among entries at the top level. Their markers, filling of markers, line styles, and hatches are chosen by their positions among all the series in the file by default (`--markers serial`), like series without groups, so that every series has a distinct marker. `--markers group` chooses them by positions in each group instead, so that they tell another factor (e.g., the first series of every group has circles and solid lines). Hatches are chosen like markers, but bars and boxes in the second round of colors never lack hatches (the first hatch of the second round is used instead).
+- Variants in a group of `--labels` are drawn by `--ablation` (see [Display Names](#display-names)) with the color and the marker of the group and the following styles (`VARIANT_STYLES`). Edges and hatches of bars and boxes are also in the color. Bars and boxes in different groups differ only in colors, so split figures by groups for grayscale printing, and groups in the second round of colors are not distinguished from those in the first round.
+
+  | Position in a group | Filling | Line | Hatch |
+  | :-- | --: | :-- | :-- |
+  | last (emphasized) | 70% | solid | none |
+  | 1st | 0% | dotted | dots |
+  | 2nd | 30% | dashed | slashes |
+  | 3rd | 0% | dashed | slashes |
+  | 4th | 30% | dotted | dots |
+
 - Fonts and other settings are defined in `SLIDE_STYLE` and `PAPER_STYLE` at the head of [`plot.py`](src/cpp_benchmark_plot/plot.py). The font of slides is Inter (e.g., `sudo apt install fonts-inter`); DejaVu Sans bundled with matplotlib is used if it is not installed. The font of papers is Linux Libertine O (or Libertinus Serif), the body font of ACM formats such as PACMMOD (e.g., `sudo apt install fonts-linuxlibertine`); STIX, a Times-like font bundled with matplotlib, is used if neither is installed.
 - Fonts with CFF outlines are converted into TrueType ones and cached in the matplotlib cache directory (e.g., `~/.cache/matplotlib`), because matplotlib embeds them into PDF files incorrectly. Remove the cache directory if installed fonts are not found.
 

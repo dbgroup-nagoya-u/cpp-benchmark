@@ -206,12 +206,12 @@ UNITS = {
 
 # styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns), where styles beyond
 # the colors reuse them in the second round with other markers and hatches (see `line_style` and
-# `patch_style`), and those beyond the second round repeat them; series in a group of the label
-# file share only a color (see `SeriesStyle`)
+# `patch_style`), and those beyond the second round repeat them; all the markers in the first round
+# have insides large enough to tell their filling (see `VARIANT_STYLES`)
 COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000", "#999999"]
 MARKERS = [
-    ["o", "s", "^", "D", "v", "x", "+", "*"],
-    ["<", ">", "P", "X", "h", "d", "1", (4, 1, 0)],  # (4, 1, 0): a four-pointed star
+    ["o", "s", "^", "D", "v", "<", ">", "d"],
+    ["P", "X", "h", "p", "*", (4, 1, 0), "x", "+"],  # (4, 1, 0): a four-pointed star
 ]
 LINESTYLES = ["-", "--", "-.", ":"]
 HATCHES = [
@@ -283,17 +283,20 @@ RELATIVE_STATS = ["y", "mean", "median", "std", "min", "max"]
 
 # the ratio of COLORS in filling bars and boxes (the rest is white) to lighten them
 FILL_RATIO = 0.8
-FILL_COLORS = [
-    mcolors.to_hex([FILL_RATIO * c + (1 - FILL_RATIO) for c in mcolors.to_rgb(color)])
-    for color in COLORS
-]
 
 # the ratio of COLORS in filling markers (the rest is white), which are lighter than their edges and
 # lines so that their shapes are visible even on lines
 MARKER_FILL_RATIO = 0.7
-MARKER_FILL_COLORS = [
-    mcolors.to_hex([MARKER_FILL_RATIO * c + (1 - MARKER_FILL_RATIO) for c in mcolors.to_rgb(color)])
-    for color in COLORS
+
+# styles of variants in a group of series (`--ablation`): the ratio of COLORS in filling markers,
+# bars, and boxes (the rest is white), line styles, and hatches; the first one is for the last
+# variant in the group, which is the most emphasized, and the others follow from the first variant
+VARIANT_STYLES = [
+    (0.7, "-", ""),
+    (0.0, ":", "....."),
+    (0.3, "--", "/////"),
+    (0.0, "--", "/////"),
+    (0.3, ":", "....."),
 ]
 
 # serif fonts for papers in the order of preference (the first available one is used)
@@ -1346,20 +1349,20 @@ def split_series_baselines(
 class SeriesStyle:
     """Positions of a series in the label file, which choose its style.
 
-    `color` is the position of its group (i.e., an entry at the top level of `series`, which is a
-    series or a group of series), and chooses its color. `marker` is its position among all the
-    series (`--markers serial`) or in its group (`--markers group`), and chooses its marker, filling
-    of the marker, line style, and hatch.
+    `group` is the position of its group (i.e., an entry at the top level of `series`, which is a
+    series or a group of series), and chooses its color and marker. It also chooses filling of the
+    marker, a line style, and a hatch unless `variant` is given. `variant` is the position in the
+    group for ablation studies (`--ablation`), and chooses them from `VARIANT_STYLES` instead.
     """
 
-    color: int
-    marker: int
+    group: int
+    variant: int | None = None
 
 
 def order_series(
     values: list[Any],
     labels: dict[str, dict[Any, Any]],
-    markers: str,
+    ablation: bool,
 ) -> tuple[list[Any], list[SeriesStyle]]:
     """Order series by the label file first and then by appearance (numbers in ascending order).
 
@@ -1369,20 +1372,28 @@ def order_series(
     `--series page_size`).
     """
     positions = labels.get(SERIES_POSITIONS, {})
-    keys = list(positions)
-    ordered = [v for key in keys for v in values if format_value(v) == key]
+    ordered = [v for key in positions for v in values if format_value(v) == key]
     others = [v for v in values if v not in ordered]
     if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
         others.sort()
     styles = []
+    drawn: dict[int, Any] = {}
     for v in ordered:
-        group, serial, member = positions[format_value(v)]
-        styles.append(SeriesStyle(group, serial if markers == "serial" else member))
-    num_groups = max((g for g, _, _ in positions.values()), default=-1) + 1
-    offsets = (num_groups, len(keys)) if ordered else (0, 0)
-    for i in range(len(others)):
-        serial = offsets[1] + i
-        styles.append(SeriesStyle(offsets[0] + i, serial if markers == "serial" else 0))
+        group, variant = positions[format_value(v)]
+        if not ablation and group in drawn:
+            raise ValueError(
+                f"series '{drawn[group]}' and '{v}' in the same group of --labels have the same "
+                "style (use --ablation to compare variants in groups)"
+            )
+        if ablation and variant >= len(VARIANT_STYLES):
+            raise ValueError(
+                f"series '{v}' has no style because --ablation supports up to "
+                f"{len(VARIANT_STYLES)} series in each group of --labels"
+            )
+        drawn[group] = v
+        styles.append(SeriesStyle(group, variant if ablation else None))
+    offset = max((g for g, _ in positions.values()), default=-1) + 1 if ordered else 0
+    styles += [SeriesStyle(offset + i, 0 if ablation else None) for i in range(len(others))]
     return ordered + others, styles
 
 
@@ -1418,29 +1429,45 @@ def style_round(
     return divmod(style % NUM_STYLES, len(COLORS))
 
 
+def lighten(
+    color: str,
+    ratio: float,
+) -> str:
+    """Mix a color with white, where `ratio` is that of the color."""
+    return mcolors.to_hex([ratio * c + (1 - ratio) for c in mcolors.to_rgb(color)])
+
+
 def patch_style(
     style: SeriesStyle,
 ) -> dict[str, Any]:
     """Return properties of bars and boxes with a given style.
 
     Those in the first round of colors are filled with the colors and hatched in black, and
-    those in the second round are white and hatched in the colors. Hatches are chosen from those
-    of both rounds by `style.marker` like markers, but those in the second round of colors use
-    the first hatch of the second round instead of no hatches to be visible.
+    those in the second round are white and hatched in the colors. Variants of ablation studies
+    have edges and hatches in the colors of their groups, so that white ones also show them.
     """
-    r, k = style_round(style.color)
-    h_round, h = style_round(style.marker)
-    hatch = HATCHES[h_round][h] or HATCHES[r][h]
+    r, k = style_round(style.group)
+    if style.variant is not None:
+        ratio, _, hatch = VARIANT_STYLES[style.variant]
+        return {
+            "facecolor": lighten(COLORS[k], ratio),
+            "edgecolor": COLORS[k],
+            "hatch": hatch,
+            "hatchcolor": COLORS[k],
+            "hatch_linewidth": plt.rcParams["hatch.linewidth"],
+        }
     if r == 0:
         return {
-            "facecolor": FILL_COLORS[k],
-            "hatch": hatch,
+            "facecolor": lighten(COLORS[k], FILL_RATIO),
+            "edgecolor": "black",
+            "hatch": HATCHES[r][k],
             "hatchcolor": "black",
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
     return {
         "facecolor": "white",
-        "hatch": hatch,
+        "edgecolor": "black",
+        "hatch": HATCHES[r][k],
         "hatchcolor": COLORS[k],
         "hatch_linewidth": COLORED_HATCH_WIDTH_RATIO * plt.rcParams["hatch.linewidth"],
     }
@@ -1451,11 +1478,7 @@ def make_patch(
     label: str,
 ) -> Patch:
     """Create a legend handle for bars and boxes."""
-    return Patch(
-        **patch_style(style),
-        edgecolor="black",
-        label=label,  # the edge width is given by `patch.linewidth`
-    )
+    return Patch(**patch_style(style), label=label)  # the edge width is given by `patch.linewidth`
 
 
 def box_stats(
@@ -1516,7 +1539,7 @@ def assign_series(
     else:
         series_col = args.series
     values = list(data[series_col].unique())
-    series_values, style_ids = order_series(values, labels, args.markers)
+    series_values, style_ids = order_series(values, labels, args.ablation)
     return data, series_col, series_values, style_ids
 
 
@@ -1526,19 +1549,21 @@ def line_style(
     """Return keyword arguments of `errorbar` for lines with a given style.
 
     Those in the second round of colors differ from those with the same colors in the first
-    round also in filling of markers and line styles, which are shifted by one. Markers (from
-    those of both rounds), their filling, and line styles are chosen by `style.marker`.
+    round also in filling of markers and line styles, which are shifted by one. Variants of
+    ablation studies share the color and the marker of their group.
     """
-    r, k = style_round(style.color)
-    shifted = style.marker % NUM_STYLES + r
-    color = COLORS[k]
-    m_round, m = style_round(style.marker)
+    r, k = style_round(style.group)
+    if style.variant is not None:
+        ratio, linestyle, _ = VARIANT_STYLES[style.variant]
+    else:
+        shifted = k + r
+        ratio = 0.0 if shifted % 2 else MARKER_FILL_RATIO
+        linestyle = LINESTYLES[shifted % len(LINESTYLES)]
     return {
-        "color": color,
-        "marker": MARKERS[m_round][m],
-        "linestyle": LINESTYLES[shifted % len(LINESTYLES)],
-        # hide lines in hollow markers
-        "markerfacecolor": "white" if shifted % 2 else MARKER_FILL_COLORS[k],
+        "color": COLORS[k],
+        "marker": MARKERS[r][k],
+        "linestyle": linestyle,
+        "markerfacecolor": lighten(COLORS[k], ratio),  # white ones also hide lines in them
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
     }
 
@@ -2378,7 +2403,7 @@ def plot(
     x_styles = None  # styles for each x value if bars/boxes are colored by x values
     if args.kind in ("bar", "box") and args.series is None:
         # use the same colors as series (e.g., `-x impl`)
-        x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.markers)
+        x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.ablation)
     numeric_x = (
         args.kind == "line"
         and not args.categorical_x
@@ -2438,7 +2463,6 @@ def plot(
                 yerr=yerr,
                 label=label,
                 **patch_style(k),
-                edgecolor="black",
                 linewidth=plt.rcParams["patch.linewidth"],
                 error_kw={"elinewidth": errorbar_width()},
             )
@@ -2830,14 +2854,14 @@ def build_parser(
         type=Path,
         help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
         "axis: {COLUMN|x|y: NAME}, abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
-        "where series in a group share a color and styles start from the first series",
+        "where series in a group share a style (see --ablation) and styles start from the first "
+        "entry",
     )
     parser.add_argument(
-        "--markers",
-        choices=["serial", "group"],
-        default="serial",
-        help="choose markers, line styles, and hatches of series by their positions among all the "
-        "series in --labels (serial) or in their groups (group)",
+        "--ablation",
+        action="store_true",
+        help="compare variants in groups of --labels, which share a color and a marker and differ "
+        "in filling, line styles, and hatches (the last one in each group is emphasized)",
     )
     parser.add_argument("--print-data", action="store_true", help="print aggregated data to stdout")
     return parser
@@ -3019,8 +3043,8 @@ def load_labels(
     """Load display names from a label file with default axis labels.
 
     Groups of series in `series` are flattened, and positions of series are added as
-    `SERIES_POSITIONS` (see `series_positions`), which start from a series given by `first` in
-    `styles` if any.
+    `SERIES_POSITIONS` (see `series_positions`), which start from the group of a series given by
+    `first` in `styles` if any.
     """
     labels = {}
     if path is not None:
@@ -3039,42 +3063,37 @@ def series_positions(
     series: dict[Any, Any],
     first: Any,
     path: Path | None,
-) -> tuple[dict[Any, Any], dict[str, tuple[int, int, int]]]:
+) -> tuple[dict[Any, Any], dict[str, tuple[int, int]]]:
     """Flatten groups of series and return their display names and positions.
 
     An entry of `series` is a display name of a series or a mapping of a group of series
     (`{GROUP: {VALUE: NAME}}`), whose name is only a heading. Positions are those of a group (in
-    which a series is a group of its own), of a series among all the series, and of a series
-    in its group. If `first` is a series (or a heading of a group, i.e., its first series), it
-    is moved to the head of the positions so that it has zeros, and the others keep their order
-    (e.g., the first group other than that of `first` has the second color). Positions in groups
-    are changed in the same way in all the groups that are large enough.
+    which a series is a group of its own) and of a series in its group. The last series in each
+    group has zero as the most emphasized one, and the others follow it in order. If `first` is a
+    series or a heading of a group, its group is moved to the head, and the others keep their
+    order (e.g., the first group other than that of `first` has the second color).
     """
-    names, positions, sizes, headings = {}, {}, [], {}
+    names, positions, headings = {}, {}, {}
     for g, (key, value) in enumerate(series.items()):
         members = value if isinstance(value, dict) else {key: value}
         if not members:
             raise ValueError(f"{path}: group '{key}' in 'series' has no series")
         if isinstance(value, dict):
-            headings[format_value(key)] = format_value(next(iter(members)))
-        sizes.append(len(members))
-        for m, (k, name) in enumerate(members.items()):
+            headings[format_value(key)] = g
+        for m, (k, name) in enumerate(members.items(), start=1):
             if isinstance(name, dict):
                 raise ValueError(f"{path}: group '{key}' in 'series' has a nested group '{k}'")
             if format_value(k) in positions:
                 raise ValueError(f"{path}: series '{k}' appears twice in 'series'")
             names[k] = name
-            positions[format_value(k)] = (g, len(positions), m)
+            positions[format_value(k)] = (g, m % len(members))
     if first is None:
         return names, positions
-    start = headings.get(format_value(first), format_value(first))
-    if start not in positions:
+    start = format_value(first)
+    if start not in positions and start not in headings:
         raise ValueError(f"{path}: 'first' in 'styles' is not in 'series': {first}")
-    g0, s0, m0 = positions[start]
-    return names, {
-        k: (to_head(g, g0), to_head(s, s0), to_head(m, m0) if m0 < sizes[g] else m)
-        for k, (g, s, m) in positions.items()
-    }
+    g0 = headings[start] if start in headings else positions[start][0]
+    return names, {k: (to_head(g, g0), m) for k, (g, m) in positions.items()}
 
 
 def to_head(
