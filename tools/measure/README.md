@@ -4,6 +4,7 @@
 
 - [Installation](#installation)
 - [Basic Usage](#basic-usage)
+- [Resuming Measurement](#resuming-measurement)
 - [Config Files](#config-files)
 - [Values of CLI Options](#values-of-cli-options)
 - [Parameters of Input Files](#parameters-of-input-files)
@@ -50,6 +51,9 @@ cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv
 # add results to an existing CSV file (its header must match)
 cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv --append
 
+# resume interrupted measurement (see below)
+cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv --resume
+
 # show combinations and generated input files without running benchmarks
 cpp-benchmark-measure ./build/release/bench config.yaml --dry-run
 
@@ -66,6 +70,15 @@ cpp-benchmark-measure ./build/release/bench config.yaml -o trial.csv \
 - `--dry-run` shows the total number of runs and that of each input file with its range in the progress (e.g., `[1-135]`), which helps to estimate the total time of measurement. It also shows the number of runs for each parameter varied one at a time.
 - `--set NAME=VALUE` overrides a value in the config file without editing it, where `VALUE` is in YAML (e.g., `'num_thread=[1, 2]'` for a list and `retry=` for an empty string). `NAME` is a parameter in `params`, a CLI option, or another top-level key (e.g., `repeat`). Values of a parameter with `path` are replaced, and those of the other parameters (e.g., templates) are selected by their names (e.g., `workload=[a, c]`). Parameters and CLI options with `default` are fixed to the given values.
 - Benchmark processes inherit policies of `numactl` and other tools that run the command (e.g., `numactl -N 0 -m 0 cpp-benchmark-measure ...`).
+
+## Resuming Measurement
+
+Measurement with `-o` outputs a log beside the output file (e.g., `results.csv.log`). If measurement is interrupted (e.g., by `Ctrl+C` or a reboot), add `--resume` to the same command (replacing `--append` if given) to measure only the remaining runs. `--resume --dry-run` shows the number of them.
+
+- Completed runs are skipped, and interrupted and failed ones run again from the beginning. Results of the interrupted run in the output file are removed if any.
+- Measurement is not resumed if the parameters (including templates, `--vary`, and `--set`), the number of available CPUs, or the benchmark binary was changed, or if the output file was edited after the interruption. Changes in other files (e.g., shared libraries and datasets read by the binary) are not detected.
+- The log has a JSON object in each line: `plan` (the settings and arguments), `start`, `done`, and `failed` (each run with its number in the progress), and `resume`. It is kept after measurement, and `--append` adds another `plan`, after which only the added measurement can be resumed.
+- The log is locked during measurement, so that the same measurement does not run twice.
 
 ## Config Files
 
