@@ -89,6 +89,7 @@ PROFILE = Profile(
     ],
     series="impl",  # the default of `--series`
     axis_labels={"impl": "Implementation", "thread": "Number of threads", "skew": "Skew"},
+    op_labels={"ReadModifyWrite": "RMW"},  # display names of operations in figures and tables
     metrics=[  # metrics output by the benchmark in addition to throughput and latency
         Metric(
             "Memory",  # a value in the `metric` column (`-y memory` in lowercase)
@@ -106,7 +107,8 @@ if __name__ == "__main__":
 ```
 
 - `column_prefixes` lists layouts of the prepended columns for CSV files without headers, which must differ in the number of columns.
-- An axis label of a metric is `labels[OP]` if given, the name of the metric if `OP` is `Total` or used as a key column (`None`), and `<OP> <name in lowercase>` otherwise (e.g., `Allocated memory`).
+- `op_labels` renames operations only in axis labels, ticks, legends, and Markdown tables. The original names are used in the other places such as `-y`, `--where`, output paths, and CSV tables.
+- An axis label of a metric is `labels[OP]` if given, the name of the metric if `OP` is `Total` or used as a key column (`None`), and `<OP> <name in lowercase>` otherwise (e.g., `Allocated memory`), where `<OP>` is replaced by `op_labels` if given.
 
 ## Basic Usage
 

@@ -675,6 +675,7 @@ class Profile:
     series: str = "impl"  # the default of `--series`
     axis_labels: Mapping[str, str] = field(default_factory=dict)  # axis labels of columns
     metrics: Sequence[Metric] = ()  # metrics in addition to throughput and latency
+    op_labels: Mapping[str, str] = field(default_factory=dict)  # display names of operations
 
     def __post_init__(self) -> None:
         keys = [m.key for m in self.all_metrics()]
@@ -782,7 +783,7 @@ def parse_metric_spec(
             op,
             metric.stat,
             metric.unit,
-            metric.label(op),
+            metric.label(op if op in metric.labels else profile.op_labels.get(op, op)),
             metric.zero_if_missing,
             x if split is not None else None,
         )
@@ -815,7 +816,7 @@ def parse_metric_spec(
                 "specify a percentile (e.g., latency:0.99), use -x percentile, or use --kind box"
             )
         op = resolve_op(op, "Total")
-        label = latency_label(op, quantile)
+        label = latency_label(profile.op_labels.get(op, op), quantile)
         return MetricSpec(LATENCY, op, quantile, "time", label, split=x if split else None)
 
     if name == RSS.lower():
@@ -2691,7 +2692,10 @@ def plot(
     else:
         xticks = XTicks(
             [position[v] for v in x_values],
-            [display_name(v, series_labels) if x_styles else format_value(v) for v in x_values],
+            [
+                display_name(v, series_labels) if x_styles or args.x == OP else format_value(v)
+                for v in x_values
+            ],
             None,
         )
     xticks.apply(ax, list(range(len(xticks.positions))))  # also replaces minor ticks of log axes
@@ -2927,7 +2931,7 @@ def tabulate(
         x_order = list(baselines[args.x].unique())
         data = pd.concat([baselines, drawn])
     x_values = list(drawn[args.x].unique())
-    x_names = {}
+    x_names = labels["series"] if args.x == OP else {}
     if args.kind in ("bar", "box") and args.series is None:
         x_order += order_series(x_values, labels, args.ablation)[0]
         x_names = labels["series"]
@@ -3484,6 +3488,7 @@ def load_labels(
         raise ValueError(f"{path}: unknown keys in 'styles': {', '.join(map(str, unknown))}")
     names, positions = series_positions(labels.get("series", {}), styles.get("first"), path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
+    names = {**profile.op_labels, **names}  # operations can also be series
     return {**labels, "series": names, SERIES_POSITIONS: positions, "axis": axis}
 
 
