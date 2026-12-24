@@ -293,11 +293,15 @@ MARKER_FILL_RATIO = 0.7
 # variant in the group, which is the most emphasized, and the others follow from the first variant
 VARIANT_STYLES = [
     (0.7, "-", ""),
-    (0.0, ":", "....."),
-    (0.3, "--", "/////"),
-    (0.0, "--", "/////"),
-    (0.3, ":", "....."),
+    (0.0, ":", "."),
+    (0.3, "--", "/"),
+    (0.0, "--", "/"),
+    (0.3, ":", "."),
 ]
+
+# the density of hatches in `VARIANT_STYLES` (i.e., the number of repeated characters), which is
+# lower in slides because their bars and boxes are larger while intervals of hatches are fixed
+VARIANT_HATCH_DENSITIES = {"svg": 3, "pdf": 5}
 
 # serif fonts for papers in the order of preference (the first available one is used)
 # - Linux Libertine O: the body font of ACM formats (e.g., PACMMOD and sigconf) under SIL OFL
@@ -345,11 +349,12 @@ PAPER_STYLE = {
     "ytick.major.width": 0.6,
     "xtick.minor.width": 0.4,
     "ytick.minor.width": 0.4,
-    "lines.linewidth": 1.0,
+    "lines.linewidth": 0.8,  # thinner than edges of markers to make the markers stand out
     "lines.markersize": 4,
+    "lines.markeredgewidth": 1.0,
     "grid.linewidth": 0.4,
-    "patch.linewidth": 0.5,  # edges of bars, boxes, and their legend handles
-    "boxplot.boxprops.linewidth": 0.5,
+    "patch.linewidth": 0.75,  # edges of bars, boxes, and their legend handles
+    "boxplot.boxprops.linewidth": 0.75,
     "boxplot.whiskerprops.linewidth": 0.5,
     "boxplot.capprops.linewidth": 0.5,
     "boxplot.medianprops.linewidth": 0.8,
@@ -390,12 +395,12 @@ SLIDE_STYLE = {
     "ytick.major.width": 1.2,
     "xtick.minor.width": 0.8,
     "ytick.minor.width": 0.8,
-    "lines.linewidth": 2.0,
+    "lines.linewidth": 1.6,
     "lines.markersize": 9,
-    "lines.markeredgewidth": 2.0,  # the same as lines
+    "lines.markeredgewidth": 2.0,
     "grid.linewidth": 0.8,
-    "patch.linewidth": 1.0,
-    "boxplot.boxprops.linewidth": 1.0,
+    "patch.linewidth": 1.5,
+    "boxplot.boxprops.linewidth": 1.5,
     "boxplot.whiskerprops.linewidth": 1.0,
     "boxplot.capprops.linewidth": 1.0,
     "boxplot.medianprops.linewidth": 2.0,
@@ -1439,12 +1444,14 @@ def lighten(
 
 def patch_style(
     style: SeriesStyle,
+    fmt: str,
 ) -> dict[str, Any]:
     """Return properties of bars and boxes with a given style.
 
     Those in the first round of colors are filled with the colors and hatched in black, and
     those in the second round are white and hatched in the colors. Variants of ablation studies
-    have edges and hatches in the colors of their groups, so that white ones also show them.
+    have edges and hatches in the colors of their groups, so that white ones also show them. `fmt`
+    is the format of the output file, which chooses the density of hatches of the variants.
     """
     r, k = style_round(style.group)
     if style.variant is not None:
@@ -1452,7 +1459,7 @@ def patch_style(
         return {
             "facecolor": lighten(COLORS[k], ratio),
             "edgecolor": COLORS[k],
-            "hatch": hatch,
+            "hatch": hatch * VARIANT_HATCH_DENSITIES[fmt],
             "hatchcolor": COLORS[k],
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
@@ -1476,9 +1483,11 @@ def patch_style(
 def make_patch(
     style: SeriesStyle,
     label: str,
+    fmt: str,
 ) -> Patch:
     """Create a legend handle for bars and boxes."""
-    return Patch(**patch_style(style), label=label)  # the edge width is given by `patch.linewidth`
+    # the edge width is given by `patch.linewidth`
+    return Patch(**patch_style(style, fmt), label=label)
 
 
 def box_stats(
@@ -2442,18 +2451,18 @@ def plot(
                 widths=bar_width * 0.8,
                 patch_artist=True,
                 showfliers=False,
-                boxprops=patch_style(k),  # widths are in `boxplot.*`
+                boxprops=patch_style(k, args.format),  # widths are in `boxplot.*`
                 medianprops={"color": "black"},
                 manage_ticks=False,
             )["boxes"]
             if x_styles is None:
-                proxies.append(make_patch(k, label))
+                proxies.append(make_patch(k, label, args.format))
                 continue
             for v, box in zip(x_list, boxes, strict=True):
                 j = x_styles[x_values.index(v)]
-                box.set(**patch_style(j))
+                box.set(**patch_style(j, args.format))
             for v, j in zip(x_values, x_styles, strict=True):
-                proxies.append(make_patch(j, display_name(v, series_labels)))
+                proxies.append(make_patch(j, display_name(v, series_labels), args.format))
         elif args.kind == "bar":
             offset = (i - (len(series_values) - 1) / 2) * bar_width
             bars = ax.bar(
@@ -2462,7 +2471,7 @@ def plot(
                 bar_width,
                 yerr=yerr,
                 label=label,
-                **patch_style(k),
+                **patch_style(k, args.format),
                 linewidth=plt.rcParams["patch.linewidth"],
                 error_kw={"elinewidth": errorbar_width()},
             )
@@ -2470,9 +2479,9 @@ def plot(
             if x_styles is not None:
                 for v, bar in zip(sub[args.x], bars, strict=True):
                     j = x_styles[x_values.index(v)]
-                    bar.set(**patch_style(j))
+                    bar.set(**patch_style(j, args.format))
                 for v, j in zip(x_values, x_styles, strict=True):
-                    proxies.append(make_patch(j, display_name(v, series_labels)))
+                    proxies.append(make_patch(j, display_name(v, series_labels), args.format))
         else:
             style = line_style(k)
             if args.x == TIME:
