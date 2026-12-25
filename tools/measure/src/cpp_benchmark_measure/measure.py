@@ -70,6 +70,8 @@ from typing import IO, Any, TextIO
 
 import yaml
 
+from cpp_benchmark_measure.environment import collect_environment, collect_state, find_changes
+
 if sys.version_info >= (3, 14):
     from compression import zstd
 else:
@@ -970,8 +972,10 @@ class Journal:
 
     Each measurement starts with a `plan` record, which has the settings that must be the same to
     resume it. Each run has a `start` record before it, and a `done` or `failed` record after its
-    results are written to the output file. Runs are identified by their numbers in the plan. The
-    log is locked while it is open, so that the same measurement does not run twice.
+    results are written to the output file. Runs are identified by their numbers in the plan. An
+    `environment` record follows each `plan` and `resume` record, and records of runs have states
+    of the machine, neither of which affects resuming. The log is locked while it is open, so that
+    the same measurement does not run twice.
     """
 
     def __init__(self, path: Path) -> None:
@@ -1016,6 +1020,7 @@ class Progress:
     failed: set[int] = field(default_factory=set)
     interrupted: dict[str, Any] | None = None  # a `start` record of a run without its end
     csv_size: int = 0  # the size of the output file without results of the interrupted run
+    environment: dict[str, Any] | None = None  # the last one (None in logs of old versions)
 
     def summary(self) -> str:
         total = self.plan["total"]
@@ -1055,6 +1060,8 @@ def load_progress(path: Path) -> Progress | None:
                 progress.csv_size = record["csv_size"]
             elif event == "resume":
                 progress.interrupted = None  # its results were removed
+            elif event == "environment":
+                progress.environment = record["environment"]
     except (ValueError, KeyError, TypeError) as e:
         raise ConfigError(f"{path} is not a valid log of measurement: {e}") from e
     return progress
@@ -1191,7 +1198,7 @@ def measure(
                     now = current_time()
                     prefix = csv_row([now, *row])
                     if journal:
-                        journal.write("start", run=count, prefix=prefix)
+                        journal.write("start", run=count, prefix=prefix, state=collect_state())
                     log(" ".join([f"[{count}/{total}]", now, *conditions, *selected, *changed]))
                     result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
                     if result.returncode != 0:
@@ -1199,8 +1206,13 @@ def measure(
                         log(f"ERROR: exit status {result.returncode}: {' '.join(cmd)}")
                         if journal:
                             size = os.fstat(out.fileno()).st_size
-                            status = result.returncode
-                            journal.write("failed", run=count, status=status, csv_size=size)
+                            journal.write(
+                                "failed",
+                                run=count,
+                                status=result.returncode,
+                                csv_size=size,
+                                state=collect_state(),
+                            )
                         continue
                     for line in result.stdout.splitlines():
                         if line:
@@ -1209,7 +1221,7 @@ def measure(
                     if journal:
                         os.fsync(out.fileno())  # results must be kept if they are in the log
                         size = os.fstat(out.fileno()).st_size
-                        journal.write("done", run=count, csv_size=size)
+                        journal.write("done", run=count, csv_size=size, state=collect_state())
     return failed
 
 
@@ -1374,6 +1386,7 @@ def start(
                 out.flush()
             size = os.fstat(out.fileno()).st_size
             journal.write("plan", **plan, args=argv, csv_size=size)
+            journal.write("environment", environment=collect_environment())
             failed = measure(bench_bin, config, runs, out, log, journal)
             finish_output(output, failed)
             return failed
@@ -1424,6 +1437,12 @@ def resume(
             out.truncate(size)  # remove results of the interrupted run
             os.fsync(out.fileno())
             journal.write("resume")
+            environment = collect_environment()
+            journal.write("environment", environment=environment)
+            if progress.environment is not None:
+                changes = find_changes(progress.environment, environment)
+                if changes:
+                    log(f"NOTE: the environment was changed: {', '.join(changes)}")
             failed = measure(bench_bin, config, runs, out, log, journal, progress.done)
             finish_output(output, failed)
             return failed

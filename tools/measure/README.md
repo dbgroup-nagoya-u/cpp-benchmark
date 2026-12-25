@@ -5,6 +5,7 @@
 - [Installation](#installation)
 - [Basic Usage](#basic-usage)
 - [Resuming Measurement](#resuming-measurement)
+- [Environment of Measurement](#environment-of-measurement)
 - [Config Files](#config-files)
 - [Values of CLI Options](#values-of-cli-options)
 - [Parameters of Input Files](#parameters-of-input-files)
@@ -79,8 +80,36 @@ Measurement with `-o` outputs a log beside the output file (e.g., `results.csv.l
 
 - Completed runs are skipped, and interrupted and failed ones run again from the beginning. Results of the interrupted run in the output file are removed if any.
 - Measurement is not resumed if the parameters (including templates, `--vary`, and `--set`), the number of available CPUs, or the benchmark binary was changed, or if the output file was edited after the interruption. Changes in other files (e.g., shared libraries and datasets read by the binary) are not detected.
-- The log has a JSON object in each line: `plan` (the settings and arguments), `start`, `done`, and `failed` (each run with its number in the progress), and `resume`. It is kept after measurement, and `--append` adds another `plan`, after which only the added measurement can be resumed.
+- The log has a JSON object in each line: `plan` (the settings and arguments), `start`, `done`, and `failed` (each run with its number in the progress), `resume`, and `environment` (see [Environment of Measurement](#environment-of-measurement)). It is kept after measurement, and `--append` adds another `plan`, after which only the added measurement can be resumed.
 - The log is locked during measurement, so that the same measurement does not run twice.
+
+## Environment of Measurement
+
+The log beside the output file also has the environment of measurement, which is collected without root privileges. Items not available (e.g., in virtual machines or OSs other than Linux) are omitted.
+
+An `environment` record is output when measurement is started, added (`--append`), and resumed (`--resume`), and has the following items. If some of them were changed before resuming measurement (e.g., the kernel was updated), a note is output to stderr, but measurement is resumed.
+
+| Item | Contents |
+| :-- | :-- |
+| `host`, `machine` | the host name, and the vendor, product, board, and BIOS of the machine |
+| `os` | the distribution, the kernel, and its boot options |
+| `cpu` | fields of `lscpu` (e.g., the model, topology, caches, and mitigations of vulnerabilities), the microcode, SMT, turbo boost, isolated CPUs, and frequency scaling (e.g., governors) |
+| `memory`, `numa` | the memory size, huge pages, and CPUs, memory, and distances of each NUMA node |
+| `kernel` | NUMA balancing, address space randomization, swappiness, and the clock source |
+| `process` | CPUs and NUMA nodes allowed by `numactl` and `taskset`, the memory policy, the nice value, and environment variables that may affect performance (`LD_PRELOAD`, `LD_LIBRARY_PATH`, and those of memory allocators and OpenMP) |
+| `tool` | versions of this package and Python |
+
+The `start`, `done`, and `failed` records of each run have the state of the machine just before or after the run in `state`: load averages, available memory, used swap, and, if available, the maximum temperature of CPUs in degrees Celsius and the total number of times that cores were throttled. They help to find runs disturbed by other processes or heat.
+
+```bash
+# show the environment
+jq 'select(.event == "environment").environment' results.csv.log
+
+# show load averages (1, 5, and 15 minutes) and temperature before each run
+jq -c 'select(.event == "start") | [.run, .state.load, .state.cpu_temperature]' results.csv.log
+```
+
+Sizes are in bytes, and frequencies are in kHz. Note that the log has the host name, paths in arguments, and the above environment variables, when publishing it with results.
 
 ## Config Files
 

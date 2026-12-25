@@ -127,19 +127,37 @@ overrides:
   - filename: "tools/measure/**"
     # cspell:disable
     words:
+      - cmdline
+      - coretemp
+      - cpufreq
+      - cpuinfo
+      - cpulist
       - cpus
       - flagfile
+      - freedesktop
       - fromenv
+      - GLIBC
+      - GOMP
       - helpfull
+      - Hugepagesize
+      - hwmon
+      - JEMALLOC
+      - lscpu
+      - meminfo
+      - MIMALLOC
       - pathlib
+      - pstate
       - pyproject
       - pyyaml
       - setuptools
       - strerror
+      - swappiness
+      - TCMALLOC
       - timespec
       - tryfromenv
       - undefok
       - venv
+      - zenpower
     # cspell:enable
 words:
   - absl
