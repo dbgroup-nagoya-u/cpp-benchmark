@@ -200,16 +200,22 @@ WIDTH_PRESETS = {
 # figure widths and aspect ratios (height / width) for the number of figures put side by side in a
 # 16:9 slide (SVG) or the text width of two-column papers (PDF), where margins are left among them
 ROW_SIZES = {
-    "svg": {4: ("78mm", 60 / 78), 3: ("105mm", 60 / 105), 2: ("158mm", 80 / 158)},
-    "pdf": {4: ("42.5mm", 0.6), 3: ("57mm", 0.55), 2: ("acm", 0.5)},  # 2: a figure in each column
+    "svg": {"4": ("78mm", 60 / 78), "3": ("105mm", 60 / 105), "2": ("158mm", 80 / 158)},
+    "pdf": {
+        "4": ("42.5mm", 0.6),
+        "3": ("57mm", 0.55),
+        "2": ("acm", 0.5),  # a figure in each column
+        "col2": ("41.5mm", 0.75),  # two figures in one column, which are taller than those of 4
+    },
 }
-DEFAULT_PER_ROW = 4
+DEFAULT_PER_ROW = "4"
 
 # the maximum widths of legends output alone for the number of figures put side by side, where a PDF
-# figure of a half of the text width is put in one column with its legend
+# figure of a half of the text width and two figures in one column are put with their legends in it
 LEGEND_WIDTHS = {
-    "svg": {4: "316mm", 3: "316mm", 2: "316mm"},  # without margins of a slide
-    "pdf": {4: "506pt", 3: "506pt", 2: "acm"},  # the text width of acmart (sigconf, etc.)
+    "svg": {"4": "316mm", "3": "316mm", "2": "316mm"},  # without margins of a slide
+    # the text width or one column of acmart (sigconf, etc.)
+    "pdf": {"4": "506pt", "3": "506pt", "2": "acm", "col2": "acm"},
 }
 
 # spaces between rows of legends output alone in the ratio to the font size (0.5 in matplotlib)
@@ -3154,11 +3160,11 @@ def build_parser(
     )
     parser.add_argument(
         "--per-row",
-        type=int,
-        choices=list(ROW_SIZES["svg"]),
+        choices=list(ROW_SIZES["pdf"]),
         default=DEFAULT_PER_ROW,
         help="the number of figures put side by side in a 16:9 slide (SVG) or the text width of "
-        "two-column papers (PDF), which gives the default size of figures "
+        "two-column papers (PDF), which gives the default size of figures; col2 puts two figures "
+        "in one column (only for PDF) "
         f"(default: {DEFAULT_PER_ROW})",
     )
     parser.add_argument(
@@ -3264,7 +3270,8 @@ def build_parser(
         "--legend-only",
         action="store_true",
         help="output only a legend to share it among figures, which is wrapped if it is wider than "
-        "a slide (SVG), the text width of papers (PDF), or one column (PDF with --per-row 2)",
+        "a slide (SVG), the text width of papers (PDF), or one column (PDF with --per-row 2 "
+        "or col2)",
     )
     parser.add_argument(
         "--xtick-stride",
@@ -3327,6 +3334,8 @@ def parse_args(
 
     if args.legend is None:
         args.legend = DEFAULT_LEGENDS[args.format]
+    if args.per_row not in ROW_SIZES[args.format]:
+        parser.error(f"--per-row {args.per_row} cannot be used with the format '{args.format}'")
     if args.font_size is not None and not 0 < args.font_size < math.inf:
         parser.error("--font-size must be positive")
     for name, length in (("--width", args.width), ("--height", args.height)):

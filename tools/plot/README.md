@@ -297,7 +297,7 @@ cpp-benchmark-plot results.csv -o fallback \
 
 ### Sharing Legends among Figures
 
-Output figures without legends and a legend separately, and then arrange them in a paper or slides. The legend is in one row if it fits in the width where figures are put side by side: 316 mm in slides (SVG), and the text width (506 pt) or one column (241 pt) with `--per-row 2` in papers (PDF). Otherwise, it is wrapped into as few rows as possible with a note to the standard error, and `--legend-ncol` fixes the number of columns. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
+Output figures without legends and a legend separately, and then arrange them in a paper or slides. The legend is in one row if it fits in the width where figures are put side by side: 316 mm in slides (SVG), and the text width (506 pt) or one column (241 pt) with `--per-row 2` or `col2` in papers (PDF). Otherwise, it is wrapped into as few rows as possible with a note to the standard error, and `--legend-ncol` fixes the number of columns. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
 
 ```bash
 # figures without legends
@@ -425,13 +425,14 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 
 - SVG figures are styled for slides (e.g., PowerPoint), and PDF figures for papers. SVG figures use a sans-serif font, larger fonts (16 pt for labels and 14 pt for ticks and legends), and thicker lines (including edges of markers). Their texts are converted into paths, so they look the same without the fonts but cannot be edited as texts.
 - `--font-size` changes the font size of labels (default: 16 pt for SVG and 8 pt for PDF), and those of ticks and legends are scaled in the same ratio and rounded to 0.5 pt (e.g., `--font-size 9` gives 8 pt ticks and legends). Annotations by `--annotate` are also scaled.
-- `--per-row` gives the size of figures by the number of them put side by side in a 16:9 slide (SVG) or the text width of two-column papers (PDF). Config files can switch it for all figures (e.g., `per_row: 3`) or each format (e.g., `svg: {per_row: 3}`).
+- `--per-row` gives the size of figures by the number of them put side by side in a 16:9 slide (SVG) or the text width of two-column papers (PDF). Config files can switch it for all figures (e.g., `per_row: 3`) or each format (e.g., `svg: {per_row: 3}`). `col2` puts two figures side by side in one column and is only for PDF figures, so give it as `pdf: {per_row: col2}` in config files used for both formats.
 
   | `--per-row` | SVG (slides) | PDF (papers) |
   | :-- | --: | --: |
   | 4 (default) | 78 mm x 60 mm | 42.5 mm x 25.5 mm |
   | 3 | 105 mm x 60 mm | 57 mm x 31.4 mm |
   | 2 | 158 mm x 80 mm | 84.8 mm x 42.4 mm (one column of ACM formats) |
+  | col2 | - | 41.5 mm x 31.1 mm (a half of the column) |
 
 - `--width` overrides the width by a length (e.g., `--width 80mm`) or a preset (`acm` and `ieee` for one column of two-column formats, and `slide` for 10.5 cm). The height is then `--aspect` (default: `6 / 10.5` for SVG and `0.5` for PDF) times the width. `--aspect` and `--height` can also be used with `--per-row` to change only the height.
 - Legends in narrow figures may be wider than them, so output legends separately (see [Sharing Legends among Figures](#sharing-legends-among-figures)) or reduce `--legend-ncol`.
