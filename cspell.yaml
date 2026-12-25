@@ -69,6 +69,7 @@ overrides:
       - linuxlibertine
       - loca
       - logx
+      - lscpu
       - markeredgewidth
       - markerfacecolor
       - markersize
@@ -86,6 +87,7 @@ overrides:
       - Okabe
       - OMCS
       - PACMMOD
+      - pstate
       - pyproject
       - pyyaml
       - rcdefaults

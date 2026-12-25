@@ -16,7 +16,8 @@
 
 """Plot results of benchmarks with cpp-benchmark in CSV format as SVG or PDF figures.
 
-Statistics drawn in each figure are also output as tables in CSV and Markdown formats.
+Statistics drawn in each figure are also output as tables in CSV and Markdown formats, and the
+environment of measurement recorded by cpp-benchmark-measure is summarized in Markdown.
 
 Each row of the CSV files ends with four columns output by cpp-benchmark with `--csv`
 (`metric,op,stat,value`), to which benchmark scripts may prepend their own columns (e.g.,
@@ -103,6 +104,9 @@ from matplotlib.ticker import (  # noqa: E402
 )
 from matplotlib.transforms import ScaledTranslation  # noqa: E402
 
+from cpp_benchmark_plot.environment import summarize_environment  # noqa: E402
+from cpp_benchmark_plot.markdown import markdown_table  # noqa: E402
+
 if sys.version_info >= (3, 14):
     from compression import zstd
 else:
@@ -186,6 +190,9 @@ FIGURE_DIR = "fig"
 
 # a directory of tables, which has a directory for each format (i.e., `csv` and `md`)
 TABLE_DIR = "tab"
+
+# a directory of summaries of environments, which has a Markdown file for each input file
+ENVIRONMENT_DIR = "env"
 
 # the number of significant digits of values in Markdown tables
 TABLE_DIGITS = 4
@@ -2819,6 +2826,21 @@ def plot_parametric(
 ################################################################################
 
 
+def split_output(
+    output: Path,
+) -> tuple[Path, Path]:
+    """Split the directory of a figure at the last directory named `fig`.
+
+    Return the directory having `fig` and the relative one in `fig` (e.g., `out` and `zipf` for
+    `out/fig/zipf/throughput.svg`), or the directory of the figure and an empty one without `fig`.
+    """
+    parts = output.parent.parts
+    if FIGURE_DIR not in parts:
+        return output.parent, Path()
+    pos = len(parts) - parts[::-1].index(FIGURE_DIR) - 1
+    return Path(*parts[:pos]), Path(*parts[pos + 1 :])
+
+
 def table_path(
     output: Path,
     fmt: str,
@@ -2829,11 +2851,8 @@ def table_path(
     `out/fig/zipf/throughput.svg` gives `out/tab/csv/zipf/throughput.csv`). `tab/<fmt>` is
     created beside the figure if there is no such directory.
     """
-    parts = list(output.parent.parts)
-    pos = len(parts)
-    if FIGURE_DIR in parts:
-        pos -= parts[::-1].index(FIGURE_DIR) + 1
-    return Path(*parts[:pos], TABLE_DIR, fmt, *parts[pos + 1 :], f"{output.stem}.{fmt}")
+    root, directory = split_output(output)
+    return root / TABLE_DIR / fmt / directory / f"{output.stem}.{fmt}"
 
 
 def undefined_std(
@@ -2864,30 +2883,6 @@ def format_cell(
     return f"{value:.{digits}f} ± {'-' if math.isnan(std) else f'{std:.{digits}f}'}"
 
 
-def markdown_table(
-    header: list[str],
-    rows: list[list[str]],
-    num_keys: int,
-) -> str:
-    """Return a Markdown table padded to be readable as a text.
-
-    The first `num_keys` columns are aligned to the left, and the others (values) to the right.
-    """
-    table = [[cell.replace("|", "\\|") for cell in row] for row in [header, *rows]]
-    widths = [max(3, *(len(cell) for cell in col)) for col in zip(*table, strict=True)]
-    lines = [
-        [
-            c.ljust(w) if i < num_keys else c.rjust(w)
-            for i, (c, w) in enumerate(zip(row, widths, strict=True))
-        ]
-        for row in table
-    ]
-    rule = [
-        ":" + "-" * (w - 1) if i < num_keys else "-" * (w - 1) + ":" for i, w in enumerate(widths)
-    ]
-    return "".join(f"| {' | '.join(line)} |\n" for line in [lines[0], rule, *lines[1:]])
-
-
 def output_tables(
     args: argparse.Namespace,
     data: pd.DataFrame,
@@ -2909,6 +2904,38 @@ def output_tables(
             data.to_csv(path, index=False)
         else:
             path.write_text(f"# {title}\n\n{notes}\n\n{table}", encoding="utf-8")
+
+
+def output_environments(
+    args: argparse.Namespace,
+    cache: dict[Any, Any],
+) -> None:
+    """Output a summary of the environment of measurement for each input file.
+
+    Summaries are created in `env` beside `fig` (or beside the figure without `fig`), and shared
+    among figures. Input files without records of environments are only noted.
+    """
+    root, _ = split_output(args.output)
+    for csv in args.csv:
+        key = ("environment", root, csv)
+        if key in cache:
+            continue
+        cache[key] = True
+        name = csv.name.removesuffix(COMPRESSED_SUFFIX)
+        log = csv.with_name(f"{name}.log")
+        try:
+            summary = summarize_environment(log, name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            print(f"NOTE: cannot read the environment in {log}: {e!r}", file=sys.stderr)
+            continue
+        if summary is None:
+            print(f"NOTE: no environment of measurement is recorded for {csv}", file=sys.stderr)
+            continue
+        path = root / ENVIRONMENT_DIR / f"{Path(name).stem}.md"
+        if cache.setdefault(path, csv) != csv:  # files with the same name in other directories
+            path = path.with_name(f"{csv.absolute().parent.name}_{path.name}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(summary, encoding="utf-8")
 
 
 def tabulate(
@@ -3555,7 +3582,8 @@ def output_figure(
 ) -> None:
     """Output a figure specified by parsed arguments and tables of its statistics.
 
-    Loaded results and labels are cached. Figures only with legends have no tables.
+    Loaded results and labels are cached. Figures only with legends have no tables. Environments
+    of measurement are also output once for each input file.
     """
     op_as_key = OP in (args.x, args.series, args.along)
     series = [args.series] if args.series is not None else []
@@ -3603,6 +3631,8 @@ def output_figure(
         plot_parametric(data.copy(), args, x, y, labels, reference_lines(filtered, args))
         if not args.legend_only:
             tabulate_parametric(data, args, x, y, labels)
+    if not args.legend_only:
+        output_environments(args, cache)
 
 
 ################################################################################

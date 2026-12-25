@@ -101,6 +101,8 @@ An `environment` record is output when measurement is started, added (`--append`
 
 The `start`, `done`, and `failed` records of each run have the state of the machine just before or after the run in `state`: load averages, available memory, used swap, and, if available, the maximum temperature of CPUs in degrees Celsius and the total number of times that cores were throttled. They help to find runs disturbed by other processes or heat.
 
+[cpp-benchmark-plot](../plot/README.md#environment-of-measurement) summarizes the log in Markdown for reading. Use `jq` to see all the items.
+
 ```bash
 # show the environment
 jq 'select(.event == "environment").environment' results.csv.log

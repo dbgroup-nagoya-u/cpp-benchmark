@@ -1,6 +1,6 @@
 # cpp-benchmark-plot
 
-`cpp-benchmark-plot` converts results of benchmarks with cpp-benchmark in CSV format into SVG or PDF figures for slides and papers, and outputs their statistics as tables in CSV and Markdown formats.
+`cpp-benchmark-plot` converts results of benchmarks with cpp-benchmark in CSV format into SVG or PDF figures for slides and papers, and outputs their statistics as tables in CSV and Markdown formats and a summary of the environment of measurement.
 
 - [Installation](#installation)
 - [Input CSV Files](#input-csv-files)
@@ -12,6 +12,7 @@
     - [Metrics on Both Axes](#metrics-on-both-axes)
     - [Sharing Legends among Figures](#sharing-legends-among-figures)
 - [Tables of Statistics](#tables-of-statistics)
+- [Environment of Measurement](#environment-of-measurement)
 - [Outputting Figures at Once](#outputting-figures-at-once)
 - [Display Names](#display-names)
 - [Figure Styles](#figure-styles)
@@ -330,6 +331,17 @@ The last directory named `fig` in an output path is replaced by `tab/csv` or `ta
 | `throughput.svg`              | `tab/csv/throughput.csv` and `tab/md/throughput.md`                   |
 
 SVG and PDF figures with the same name share their tables, so the latter output overwrites the former.
+
+## Environment of Measurement
+
+The environment recorded by [cpp-benchmark-measure](../measure/README.md#environment-of-measurement) is summarized in a Markdown file for each input CSV file, which is found in the log beside it (e.g., `results.csv.log` for both `results.csv` and `results.csv.zst`). The file is created in `env` at the same level as `fig` (e.g., `out/env/results.md` for `out/fig/zipf/throughput.svg`), or beside the figure if there is no such directory.
+
+- The first line describes the CPU, memory, and OS like experimental settings in papers. The following sections have the date, arguments, hardware, settings that affect performance (e.g., frequency scaling), and ranges of states before and after runs.
+- `unknown` shows items not recorded, which differ from disabled ones (`off`).
+- `Changes` lists items that differ among measurement added by `--append` or resumed by `--resume`.
+- Load averages include loads of the previous runs themselves. `Throttled runs` is the number of runs during which cores were throttled because of heat.
+- Host names, boot options, and environment variables are not output, because the file may be shared with figures, but the arguments are output as they are. See the log for all the items.
+- If the log does not exist or has no environment (e.g., measured by old versions), a note is output to the standard error, and figures and tables are output as usual. If input files in different directories have the same name, the later ones have the names of their directories (e.g., `<directory>_results.md`).
 
 ## Outputting Figures at Once
 
