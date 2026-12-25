@@ -334,7 +334,7 @@ SVG and PDF figures with the same name share their tables, so the latter output 
 
 ## Environment of Measurement
 
-The environment recorded by [cpp-benchmark-measure](../measure/README.md#environment-of-measurement) is summarized in a Markdown file for each input CSV file, which is found in the log beside it (e.g., `results.csv.log` for both `results.csv` and `results.csv.zst`). The file is created in `env` at the same level as `fig` (e.g., `out/env/results.md` for `out/fig/zipf/throughput.svg`), or beside the figure if there is no such directory.
+The environment recorded by [cpp-benchmark-measure](../measure/README.md#environment-of-measurement) is summarized in a Markdown file for each input CSV file, which is found in the log beside it (e.g., `results.csv.log`, or `results.csv.log.zst` if compressed, for both `results.csv` and `results.csv.zst`). The file is created in `env` at the same level as `fig` (e.g., `out/env/results.md` for `out/fig/zipf/throughput.svg`), or beside the figure if there is no such directory.
 
 - The first line describes the CPU, memory, and OS like experimental settings in papers. The following sections have the date, arguments, hardware, settings that affect performance (e.g., frequency scaling), and ranges of states before and after runs.
 - `unknown` shows items not recorded, which differ from disabled ones (`off`).

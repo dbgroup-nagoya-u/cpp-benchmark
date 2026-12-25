@@ -877,10 +877,11 @@ def has_prefix(file: IO[bytes], prefix: IO[bytes]) -> bool:
     return True
 
 
-def compress_output(path: Path) -> None:
-    """Replace an output file with a compressed one after checking that it can be restored.
+def compress_file(path: Path, contents: str) -> None:
+    """Replace a file with a compressed one after checking that it can be restored.
 
-    An existing compressed file is replaced only if the output file has all of its results.
+    An existing compressed file is replaced only if the file starts with all of its content.
+    `contents` describes the file in a note (e.g., `results`).
     """
     target = compressed_path(path)
     temp = target.with_name(target.name + ".tmp")
@@ -893,7 +894,7 @@ def compress_output(path: Path) -> None:
             with path.open("rb") as src, zstd.open(target, "rb") as previous:
                 if not has_prefix(src, previous):
                     raise ConfigError(
-                        f"{path} is not compressed because {target} has other results"
+                        f"{path} is not compressed because {target} has other {contents}"
                     )
         with path.open("rb") as src, temp.open("wb") as dst:
             with zstd.open(dst, "wb", options=options) as out:
@@ -910,11 +911,11 @@ def compress_output(path: Path) -> None:
         raise ConfigError(f"cannot compress {path} (it is kept as it is): {e}") from e
     finally:
         temp.unlink(missing_ok=True)
-    log(f"NOTE: results were compressed into {target}")
+    log(f"NOTE: {contents} were compressed into {target}")
 
 
-def restore_output(path: Path) -> None:
-    """Restore an output file from a compressed one, which is kept until compressed again."""
+def restore_file(path: Path) -> None:
+    """Restore a file from a compressed one, which is kept until compressed again."""
     source = compressed_path(path)
     temp = path.with_name(path.name + ".tmp")
     try:
@@ -947,7 +948,7 @@ def open_output(path: Path | None, header: str, append: bool) -> tuple[TextIO, b
                 f"{compressed_path(path)} already exists; use --append to add results"
             )
         if not path.exists() or path.stat().st_size == 0:
-            restore_output(path)
+            restore_file(path)
     if path.exists() and path.stat().st_size > 0:
         if not append:
             raise ConfigError(f"{path} already exists; use --append to add results")
@@ -975,20 +976,40 @@ class Journal:
     results are written to the output file. Runs are identified by their numbers in the plan. An
     `environment` record follows each `plan` and `resume` record, and records of runs have states
     of the machine, neither of which affects resuming. The log is locked while it is open, so that
-    the same measurement does not run twice.
+    the same measurement does not run twice. A log compressed after the previous measurement is
+    restored to add records.
     """
 
     def __init__(self, path: Path) -> None:
         self.path = path
+        self._file = self._open()
+        if not is_compressed(path):
+            return
         try:
-            self._file = path.open("a+b")
-        except OSError as e:
-            raise ConfigError(f"cannot open {path}: {e.strerror}") from e
-        try:
-            fcntl.flock(self._file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as e:
+            restore_file(path)  # replaces the locked file, which is empty
+        finally:
             self._file.close()
-            raise ConfigError(f"{path} is used by another measurement") from e
+        self._file = self._open()
+
+    def _open(self) -> IO[bytes]:
+        """Open and lock a log, which is created if it does not exist."""
+        while True:
+            try:
+                file = self.path.open("a+b")
+            except OSError as e:
+                raise ConfigError(f"cannot open {self.path}: {e.strerror}") from e
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                file.close()
+                raise ConfigError(f"{self.path} is used by another measurement") from e
+            # another measurement may have removed the file by compressing it before the lock
+            try:
+                if os.path.samestat(os.fstat(file.fileno()), self.path.stat()):
+                    return file
+            except FileNotFoundError:
+                pass
+            file.close()
 
     def __enter__(self) -> Journal:
         return self
@@ -1034,14 +1055,21 @@ def journal_path(output: Path) -> Path:
     return output.with_name(output.name + ".log")
 
 
+def is_compressed(path: Path) -> bool:
+    """Return True if only a compressed file has contents (an empty log may be left by errors)."""
+    return compressed_path(path).exists() and not (path.exists() and path.stat().st_size > 0)
+
+
 def load_progress(path: Path) -> Progress | None:
     """Read progress of the last measurement in a log (None without measurement)."""
+    source = compressed_path(path) if is_compressed(path) else path
     try:
-        content = path.read_bytes()
+        with zstd.open(source, "rb") if source != path else path.open("rb") as f:
+            content = f.read()
     except FileNotFoundError:
         return None
-    except OSError as e:
-        raise ConfigError(f"cannot read {path}: {e.strerror}") from e
+    except (OSError, EOFError, zstd.ZstdError) as e:
+        raise ConfigError(f"cannot read {source}: {e}") from e
     progress = None
     try:
         for line in content.split(b"\n")[:-1]:  # without a record not written completely
@@ -1311,7 +1339,7 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
         "--output",
         type=Path,
         help="an output CSV file (default: standard output), which is compressed into "
-        f"<output>{COMPRESSED_SUFFIX} after all the runs are completed",
+        f"<output>{COMPRESSED_SUFFIX} with its log after all the runs are completed",
     )
     parser.add_argument(
         "--append",
@@ -1388,17 +1416,24 @@ def start(
             journal.write("plan", **plan, args=argv, csv_size=size)
             journal.write("environment", environment=collect_environment())
             failed = measure(bench_bin, config, runs, out, log, journal)
-            finish_output(output, failed)
+            finish_files(output, failed)
             return failed
     finally:
         if out is not sys.stdout:
             out.close()
 
 
-def finish_output(output: Path, failed: int) -> None:
-    """Compress an output file unless some runs failed, which `--resume` runs again."""
+def compress_files(output: Path) -> None:
+    """Compress an output file and its log, which must be locked, unless already compressed."""
+    for path, contents in ((output, "results"), (journal_path(output), "logs")):
+        if path.exists():
+            compress_file(path, contents)
+
+
+def finish_files(output: Path, failed: int) -> None:
+    """Compress an output file and its log unless some runs failed, which `--resume` runs again."""
     if failed == 0:
-        compress_output(output)
+        compress_files(output)
     else:
         log(f"NOTE: {output} is not compressed because of failed runs (--resume runs them again)")
 
@@ -1424,13 +1459,20 @@ def resume(
 ) -> int:
     """Resume interrupted measurement, and return the number of failed runs."""
     plan = make_plan(bench_bin, config, runs)
-    prepare_resume(output, plan)  # check files before opening them, which may create a log
+    # check files before opening them, which may create or restore a log
+    progress, _ = prepare_resume(output, plan)
+    if (
+        len(progress.done) == plan["total"]
+        and not output.exists()
+        and is_compressed(journal_path(output))
+    ):
+        log(f"NOTE: nothing to resume in {output}: {progress.summary()}")
+        return 0
     with Journal(journal_path(output)) as journal:
         progress, size = prepare_resume(output, plan)  # no longer changed by the others
         log(f"NOTE: resuming {output}: {progress.summary()}")
         if len(progress.done) == plan["total"]:
-            if output.exists():  # interrupted before compression
-                compress_output(output)
+            compress_files(output)  # interrupted before or during compression
             return 0
         journal.drop_torn_record()
         with output.open("a") as out:
@@ -1444,7 +1486,7 @@ def resume(
                 if changes:
                     log(f"NOTE: the environment was changed: {', '.join(changes)}")
             failed = measure(bench_bin, config, runs, out, log, journal, progress.done)
-            finish_output(output, failed)
+            finish_files(output, failed)
             return failed
 
 

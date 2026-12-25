@@ -1028,6 +1028,22 @@ def resolve_input(
     return other if other.exists() else path
 
 
+def read_log(
+    path: Path,
+) -> bytes:
+    """Read a log of measurement, which may be compressed (empty if there is no log)."""
+    compressed = path.with_name(path.name + COMPRESSED_SUFFIX)
+    if path.exists() and (path.stat().st_size > 0 or not compressed.exists()):
+        return path.read_bytes()
+    if not compressed.exists():
+        return b""
+    try:
+        with zstd.open(compressed, "rb") as f:
+            return f.read()
+    except (EOFError, zstd.ZstdError) as e:
+        raise ValueError(f"cannot decompress {compressed}: {e}") from e
+
+
 def read_rows(
     path: Path,
 ) -> pd.DataFrame:
@@ -2924,7 +2940,7 @@ def output_environments(
         name = csv.name.removesuffix(COMPRESSED_SUFFIX)
         log = csv.with_name(f"{name}.log")
         try:
-            summary = summarize_environment(log, name)
+            summary = summarize_environment(read_log(log), name)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             print(f"NOTE: cannot read the environment in {log}: {e!r}", file=sys.stderr)
             continue

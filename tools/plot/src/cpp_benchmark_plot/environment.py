@@ -23,7 +23,6 @@ import re
 import shlex
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from cpp_benchmark_plot.markdown import markdown_table
@@ -50,13 +49,13 @@ class Log:
 
 
 def load_log(
-    path: Path,
+    content: bytes,
 ) -> Log:
     """Load a log without measurement of previous files with the same name."""
     log = Log()
     recorded = False
     start: dict[str, Any] = {}
-    for line in path.read_bytes().split(b"\n")[:-1]:  # without a record being written
+    for line in content.split(b"\n")[:-1]:  # without a record being written
         record = json.loads(line)
         event = record["event"]
         if event == "plan":
@@ -308,7 +307,7 @@ def throttled_runs(
 
 
 def summarize_environment(
-    path: Path,
+    content: bytes,
     name: str,
 ) -> str | None:
     """Return a summary of a log in Markdown (None if it has no environment).
@@ -316,9 +315,7 @@ def summarize_environment(
     `name` is the name of the output file of measurement. Host names, boot options, and
     environment variables are not output, because summaries may be shared with figures.
     """
-    if not path.exists():
-        return None
-    log = load_log(path)
+    log = load_log(content)
     if not log.environments:
         return None
     _, environment = log.environments[0]
