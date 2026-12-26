@@ -235,7 +235,7 @@ The above config file varies `num_thread` with `write_ratio` of 0.05 and 0.5 and
 - A CLI option with `default` is a mapping of `values` and `default`, whose values are given in the same forms as CLI options.
 - Defaults of a parameter with `path` are given in the same forms as `values`, and those of the other parameters are some of their values (e.g., `default: read_update` or names of templates).
 - `--vary` selects parameters and CLI options to be varied (e.g., `--vary skew` to measure performance over skew parameters again, and `--vary skew num_thread` for both of them).
-- Parameters and CLI options with `default` can list competitors measured while they are varied with the key of competitors (e.g., `competitors: [b_tree]` for an option used only by some of them). The other competitors are measured with their defaults, and results of each competitor are skipped only if they were measured before.
+- Parameters and CLI options with `default` can list competitors measured while they are varied with the key of competitors (e.g., `competitors: [b_tree]` for an option used only by some of them). Results of each competitor are skipped only if they were measured before. If all the varied parameters and CLI options list competitors, all the competitors are measured with the defaults first, so that the others are also measured (except with `--vary`, which measures only the listed ones).
 
 ## Output CSV Files
 

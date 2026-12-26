@@ -504,6 +504,10 @@ class Config:
                 return target.competitors
         return self.competitors
 
+    def restricted(self, factor: str) -> bool:
+        """Return whether only some competitors are measured while a factor is varied."""
+        return set(self.competitors_of(factor)) != set(self.competitors)
+
     def columns(self) -> list[str]:
         """Return columns added by this script in lexicographical order.
 
@@ -725,7 +729,7 @@ class Run:
     labels: list[str]
     content: str | None  # an input file in YAML format (None without templates)
     options: list[tuple[Any, ...]]  # combinations of CLI option values
-    factor: str | None = None  # a varied parameter or CLI option (None without defaults)
+    factor: str | None = None  # a varied parameter or CLI option (None if nothing is varied)
     competitors: list[str] = field(default_factory=list)  # competitors of these combinations
 
 
@@ -759,9 +763,10 @@ def build_runs(config: Config, vary: Collection[str] | None = None) -> list[Run]
 
     Without defaults, all the combinations of values are measured. Otherwise, parameters and
     CLI options with defaults (or those in `vary`) are varied one at a time, while the others
-    are fixed to their defaults; combinations measured before are skipped.
+    are fixed to their defaults; combinations measured before are skipped. If all of them
+    restrict competitors, all the competitors are measured with the defaults first.
     """
-    factors = config.factors
+    factors: list[str | None] = [*config.factors]
     if vary:
         unknown = set(vary) - set(factors)
         if unknown:
@@ -770,6 +775,8 @@ def build_runs(config: Config, vary: Collection[str] | None = None) -> list[Run]
                 f"(available: {factors})"
             )
         factors = [f for f in factors if f in vary]
+    elif factors and all(config.restricted(f) for f in config.factors):
+        factors = [None, *factors]  # otherwise, the other competitors are never measured
     cache: dict[Path, Any] = {}
     contents: dict[tuple[str, ...], str | None] = {}
     measured: set[tuple[tuple[str, ...], tuple[str, ...], str | None]] = set()
@@ -1281,6 +1288,9 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
             counts.append(f"{len(config.competitors)} competitors")
         counts.append(f"{config.repeat} repeats")
         print(f"# {' x '.join(counts)} = {total} runs")
+    if config.factors and any(r.factor is None for r in runs):
+        n = sum(config.run_count(r) for r in runs if r.factor is None)
+        print(f"# defaults of all the competitors: {n} runs")
     for factor in config.factors:
         if any(r.factor == factor for r in runs):
             n = sum(config.run_count(r) for r in runs if r.factor == factor)
@@ -1311,6 +1321,8 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
         print(f"---\n# {conditions or 'no parameters'}")
         if run.factor is not None:
             print(f"# varying {run.factor}")
+        elif config.factors:
+            print("# defaults of all the competitors")
         if run.competitors != config.competitors:
             print(f"# competitors: {', '.join(run.competitors)}")
         for i, o in enumerate(config.options):
