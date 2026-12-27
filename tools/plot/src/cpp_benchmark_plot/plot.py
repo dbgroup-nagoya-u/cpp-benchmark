@@ -74,7 +74,7 @@ import string
 import sys
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -341,6 +341,17 @@ FILL_RATIO = 0.8
 # the ratio of COLORS in filling markers (the rest is white), which are lighter than their edges and
 # lines so that their shapes are visible even on lines
 MARKER_FILL_RATIO = 0.7
+
+# segments of stacked bars (`--stack`): the prefix of their columns in aggregated results, the name
+# of the rest in the columns, the ratio of COLORS in filling the second segment (that of each
+# following one is halved), and the color of their legend handles
+STACK_PREFIX = "stack:"
+STACK_REST = f"{STACK_PREFIX}(rest)"
+STACK_FILL_RATIO = 0.55
+STACK_LEGEND_COLOR = "0.5"
+
+# the relative tolerance for regarding the rest of stacked bars as zero (i.e., rounding errors)
+STACK_TOLERANCE = 1e-6
 
 # styles of variants in a group of series (`--ablation`): the ratio of COLORS in filling markers,
 # bars, and boxes (the rest is white), line styles, and hatches; the first one is for the last
@@ -609,7 +620,7 @@ class Metric:
     default_op: str = "Total"  # an operation used if `-y` omits it
     op_hint: str = "OP"  # operations shown in the help (e.g., `Used|Allocated`)
     labels: Mapping[str | None, str] = field(default_factory=dict)  # axis labels for operations
-    zero_if_missing: bool = False  # regard missing values as zero with `--along`
+    zero_if_missing: bool = False  # regard missing values as zero with `--along` and `--stack`
 
     def __post_init__(self) -> None:
         if self.unit not in UNITS:
@@ -712,7 +723,7 @@ class MetricSpec:
     stat: str | None  # a value in the `stat` column (None for latency distribution)
     unit: str  # a key of UNITS
     label: str  # a default axis label without units
-    zero_if_missing: bool = False  # regard missing values as zero with `--along`
+    zero_if_missing: bool = False  # regard missing values as zero with `--along` and `--stack`
     split: str | None = None  # a pseudo column of split results (`time` or `phase`)
 
 
@@ -1403,6 +1414,63 @@ def normalize(
     return data.drop(columns="_base")
 
 
+def add_stack(
+    data: pd.DataFrame,
+    df: pd.DataFrame,
+    y: MetricSpec,
+    keys: list[str],
+    args: argparse.Namespace,
+) -> pd.DataFrame:
+    """Add ratios of `--stack` operations to the metric of `-y`, and that of the rest if any.
+
+    Operations are parts of the metric of `-y` (e.g., `Used` in `memory:Allocated`), so the sum of
+    them must not exceed it.
+    """
+    total = data["y"]
+    if (total < 0).any():
+        raise ValueError("--stack does not support negative values")
+    rest = total.copy()
+    for op in args.stack:
+        filtered = filter_data(df, replace(y, op=op), keys, args)
+        part = aggregate(filtered, keys, args.agg, dropna=False)[[*keys, "y"]]
+        values = data[keys].merge(part, on=keys, how="left")["y"].set_axis(data.index)
+        if y.zero_if_missing:
+            values = values.fillna(0.0)
+        if values.isna().any():
+            missing = data.loc[values.isna(), keys].to_string(index=False)
+            raise ValueError(f"no results of --stack {op} for:\n{missing}")
+        if (values < 0).any():
+            raise ValueError("--stack does not support negative values")
+        data[STACK_PREFIX + op] = (values / total).fillna(0.0)
+        rest -= values
+    if (rest < -STACK_TOLERANCE * total).any():
+        raise ValueError(
+            f"the sum of --stack {','.join(args.stack)} exceeds {args.y} (they must be its parts)"
+        )
+    if (rest > STACK_TOLERANCE * total).any():
+        data[STACK_REST] = (rest.clip(lower=0.0) / total).fillna(0.0)
+    return data
+
+
+def stack_columns(
+    data: pd.DataFrame,
+) -> list[str]:
+    """Return columns of segments of stacked bars from the bottom (empty without `--stack`)."""
+    return [c for c in data.columns if str(c).startswith(STACK_PREFIX)]
+
+
+def stack_names(
+    cols: list[str],
+    names: dict[Any, str],
+    args: argparse.Namespace,
+) -> list[str]:
+    """Return display names of segments of stacked bars."""
+    return [
+        args.stack_rest if c == STACK_REST else display_name(c.removeprefix(STACK_PREFIX), names)
+        for c in cols
+    ]
+
+
 def reference_values(
     df: pd.DataFrame,
     values: list[str] | None,
@@ -1590,6 +1658,62 @@ def make_patch(
     """Create a legend handle for bars and boxes."""
     # the edge width is given by `patch.linewidth`
     return Patch(**patch_style(style, fmt), label=label)
+
+
+def segment_style(
+    base: dict[str, Any],
+    color: str,
+    index: int,
+    is_rest: bool,
+) -> dict[str, Any]:
+    """Return properties of a segment of stacked bars from those of its series (`base`).
+
+    All the segments have the hatch of the series to show it. The first one is the same as bars
+    without `--stack`, and the others have lighter fillings fixed by their positions, so that they
+    are the same among figures. The rest is white, and has no hatches if the series is also white
+    because they cannot be distinguished.
+    """
+    if is_rest:
+        is_white = mcolors.same_color(base["facecolor"], "white")
+        return {**base, "facecolor": "white", "hatch": "" if is_white else base.get("hatch", "")}
+    if index == 0:
+        return base
+    return {**base, "facecolor": lighten(color, STACK_FILL_RATIO / 2 ** (index - 1))}
+
+
+def stack_styles(
+    cols: list[str],
+    style: SeriesStyle | None,
+    fmt: str,
+) -> list[dict[str, Any]]:
+    """Return properties of segments of stacked bars in a series from the bottom.
+
+    If `style` is None (i.e., without `--series` and competitors on the x-axis), segments have
+    different colors and hatches as if they were series, except for the white rest.
+    """
+    if style is None:
+        bases = [patch_style(SeriesStyle(i, None), fmt) for i in range(len(cols))]
+        white = {"facecolor": "white", "hatch": ""}
+        return [b | white if c == STACK_REST else b for b, c in zip(bases, cols, strict=True)]
+    base, color = patch_style(style, fmt), COLORS[style_round(style.group)[1]]
+    return [segment_style(base, color, i, c == STACK_REST) for i, c in enumerate(cols)]
+
+
+def make_stack_patches(
+    cols: list[str],
+    names: list[str],
+    is_shared: bool,
+    fmt: str,
+) -> list[Patch]:
+    """Create legend handles for segments of stacked bars, which are gray if shared by series."""
+    if is_shared:
+        base = {"facecolor": lighten(STACK_LEGEND_COLOR, FILL_RATIO), "edgecolor": "black"}
+        styles = [
+            segment_style(base, STACK_LEGEND_COLOR, i, c == STACK_REST) for i, c in enumerate(cols)
+        ]
+    else:
+        styles = stack_styles(cols, None, fmt)
+    return [Patch(**style, label=name) for style, name in zip(styles, names, strict=True)]
 
 
 def box_stats(
@@ -2534,10 +2658,10 @@ def save_figure(
         fig = plt.figure(layout="none")
         draw_legend_alone(fig, handles, texts, args)
         bbox = "tight"  # crop the figure to the legend
-    elif args.series is not None and args.legend != "none":
+    elif (args.series is not None or args.stack) and args.legend != "none":
         title = args.legend_title or None
         if args.legend == "top":
-            ncol = args.legend_ncol or min(series_count, 4)
+            ncol = args.legend_ncol or min(len(handles) if args.stack else series_count, 4)
             if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
                 # put the legend in the figure to keep the figure size
                 fig.legend(handles, texts, loc="outside upper center", ncol=ncol, title=title)
@@ -2596,6 +2720,10 @@ def plot(
         factor, unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
     for col in ["y", "std", "min", "max"]:
         data[col] = data[col] / factor
+    stack = stack_columns(data)
+    if args.stack_percent:
+        unit = "%"
+        data["y"] = np.where(data["y"] > 0, 100.0, 0.0)
     if baselines is not None:
         if args.series is None:
             baselines = baselines.assign(_series="")
@@ -2662,18 +2790,38 @@ def plot(
                 proxies.append(make_patch(j, display_name(v, series_labels), args.format))
         elif args.kind == "bar":
             offset = (i - (len(series_values) - 1) / 2) * bar_width
-            bars = ax.bar(
-                sub["pos"] + offset,
-                sub["y"],
-                bar_width,
-                yerr=yerr,
-                label=label,
-                **patch_style(k, args.format),
-                linewidth=plt.rcParams["patch.linewidth"],
-                error_kw={"elinewidth": errorbar_width()},
-            )
+            if stack:
+                styles = stack_styles(stack, k if x_styles is None else None, args.format)
+                heights = [sub["y"] * sub[c] for c in stack]
+            else:
+                styles, heights = [patch_style(k, args.format)], [sub["y"]]
+            bottom = 0.0
+            for n, (style, height) in enumerate(zip(styles, heights, strict=True)):
+                bars = ax.bar(
+                    sub["pos"] + offset,
+                    height,
+                    bar_width,
+                    bottom=bottom,
+                    yerr=yerr if n == len(heights) - 1 else None,
+                    label=label if n == 0 else None,
+                    **style,
+                    linewidth=plt.rcParams["patch.linewidth"],
+                    error_kw={"elinewidth": errorbar_width()},
+                )
+                if n > 0:
+                    for bar in bars:
+                        # keep the margin of the y-axis over empty segments at the tops
+                        bar.sticky_edges.y.clear()
+                if stack and args.stack_by_x:
+                    for v, bar in zip(sub[args.x], bars, strict=True):
+                        j = x_styles[x_values.index(v)]
+                        bar.set(**stack_styles(stack, j, args.format)[n])
+                bottom = bottom + height
             all_bars += zip(bars, sub["y"], strict=True)
-            if x_styles is not None:
+            if stack:
+                if x_styles is None:
+                    proxies.append(make_patch(k, label, args.format))
+            elif x_styles is not None:
                 for v, bar in zip(sub[args.x], bars, strict=True):
                     j = x_styles[x_values.index(v)]
                     bar.set(**patch_style(j, args.format))
@@ -2689,6 +2837,11 @@ def plot(
             ax.errorbar(sub["pos"], sub["y"], yerr=yerr, label=label, **style)
             if baselines is not None:
                 draw_series_hline(ax, baselines[baselines[series_col] == s], k, args)
+
+    if stack:
+        names = stack_names(stack, series_labels, args)
+        is_shared = x_styles is None or args.stack_by_x
+        proxies += make_stack_patches(stack, names, is_shared, args.format)
 
     # axes
     logx = log_base(args.logx, 2)
@@ -2880,6 +3033,21 @@ def undefined_std(
     return data.assign(**{std: data[std].where(data[count] > 1)})
 
 
+def decimal_places(
+    value: float,
+) -> int:
+    """Return the number of decimal places for `TABLE_DIGITS` significant digits."""
+    magnitude = math.floor(math.log10(abs(value))) if value != 0 else 0
+    return max(0, TABLE_DIGITS - 1 - magnitude)
+
+
+def format_number(
+    value: float,
+) -> str:
+    """Format a value without errors in `TABLE_DIGITS` significant digits."""
+    return f"{value:.{decimal_places(value)}f}"
+
+
 def format_cell(
     row: Mapping[str, Any],
     cols: tuple[str, str, str, str],
@@ -2892,8 +3060,7 @@ def format_cell(
     The error is a standard deviation unless `method` is `minmax`.
     """
     value, std, low, high = (row[c] / factor for c in cols)
-    magnitude = math.floor(math.log10(abs(value))) if value != 0 else 0
-    digits = max(0, TABLE_DIGITS - 1 - magnitude)
+    digits = decimal_places(value)
     if method == "minmax":
         return f"{value:.{digits}f} ({low:.{digits}f} to {high:.{digits}f})"
     return f"{value:.{digits}f} ± {'-' if math.isnan(std) else f'{std:.{digits}f}'}"
@@ -2965,9 +3132,12 @@ def tabulate(
     CSV files have a row for each point (or quantile of a box) with values in the base unit
     (e.g., ops/s), which is given by the `unit` column (empty for relative values). Markdown
     files have a row for each x value and a column for each series, or a row for each box and a
-    column for each quantile, with values in the unit of the figure.
+    column for each quantile, with values in the unit of the figure. Segments of stacked bars are
+    in additional columns of both the files.
     """
     data = undefined_std(data)
+    stack = stack_columns(data)
+    data = data.assign(**{c: data[c] * data["y"] for c in stack})
 
     # order x values and series as in the figure
     x_order, drawn = [], data
@@ -3017,10 +3187,14 @@ def tabulate(
         title = args.ylabel or relative_label(name, args, labels["series"], axis)
     else:
         title = args.ylabel or y_label(name, unit, args)
-    cells = {}
+    cells, segments = {}, {}
     for row in data.to_dict("records"):
         key = (row["_x"], row["_s"], *([row[PERCENTILE]] if is_box else []))
         cells[key] = format_cell(row, ("y", "std", "min", "max"), factor, args.error_bar)
+        divisor = factor
+        if args.stack_percent:
+            divisor = row["y"] / 100 or 1.0  # all the segments of zero are zero
+        segments[key] = [format_number(row[c] / divisor) for c in stack]
     if is_box:
         quantiles = sorted(data[PERCENTILE].unique())
         header = [x_label, *(f"P{format_percent(q)}" for q in quantiles)]
@@ -3033,11 +3207,15 @@ def tabulate(
         if args.series is not None:
             header.insert(1, axis.get(args.series, args.series))
     else:
-        header = [x_label, *(series_names if args.series is not None else [title])]
-        rows = [
-            [x_text, *(cells.get((i, j), "-") for j in range(len(series_names)))]
-            for i, x_text in enumerate(x_texts)
-        ]
+        names = series_names if args.series is not None else [title]
+        parts = stack_names(stack, labels["series"], args)
+        if args.stack_percent:
+            parts = [f"{p} [%]" for p in parts]
+        header = [x_label, *(c for n in names for c in (n, *(f"{n}: {p}" for p in parts)))]
+        rows = [[x_text] for x_text in x_texts]
+        for i, row in enumerate(rows):
+            for j in range(len(series_names)):
+                row += [cells.get((i, j), "-"), *segments.get((i, j), ["-"] * len(stack))]
     num_keys = 2 if is_box and args.series is not None else 1
 
     drop = ["y", "_x", "_s", *(["_series"] if args.series is None else [])]
@@ -3193,6 +3371,26 @@ def build_parser(
     )
     parser.add_argument(
         "--error-bar", choices=["none", "std", "minmax"], default="none", help="error bars"
+    )
+    parser.add_argument(
+        "--stack",
+        type=lambda s: s.split(","),
+        metavar="OP[,OP...]",
+        help="split bars into operations that are parts of the metric of -y, which are stacked "
+        "from the bottom with the rest at the top (e.g., -y memory:Allocated --stack Used, or -y "
+        "throughput --stack Read,Update)",
+    )
+    parser.add_argument(
+        "--stack-percent",
+        action="store_true",
+        help="draw segments of --stack as percentages of the metric of -y (i.e., all the bars have "
+        "the same height)",
+    )
+    parser.add_argument(
+        "--stack-rest",
+        default="Others",
+        metavar="NAME",
+        help="a display name of the rest of --stack (default: %(default)s)",
     )
     parser.add_argument(
         "--normalize",
@@ -3413,6 +3611,24 @@ def parse_args(
             parser.error(f"--logx cannot be used with -x {PERCENTILE} (a nines scale)")
     if args.kind == "box" and args.error_bar != "none":
         parser.error("box plots do not support --error-bar")
+    if args.stack_percent:
+        if args.stack is None:
+            parser.error("--stack-percent requires --stack")
+        if args.error_bar != "none":
+            parser.error("--stack-percent does not support --error-bar")
+        if args.normalize is not None or args.yunit is not None:
+            parser.error("--stack-percent conflicts with --normalize and --yunit")
+        if args.ymax is None:
+            args.ymax = 100.0
+    if args.stack is not None:
+        if args.kind != "bar":
+            parser.error("--stack supports only bar plots")
+        if OP in (args.x, args.series):
+            parser.error(f"--stack cannot be used with '{OP}' of -x or --series")
+        if not all(args.stack) or len(set(args.stack)) != len(args.stack):
+            parser.error("--stack requires different operations")
+        if args.logy is not None and args.logy is not False:
+            parser.error("--stack conflicts with --logy (lengths of segments have no meanings)")
     if args.normalize is not None:
         cond = parse_condition(args.normalize)
         if cond is None or cond[1] != "=" or len(cond[2]) != 1:
@@ -3602,6 +3818,8 @@ def output_figure(
     of measurement are also output once for each input file.
     """
     op_as_key = OP in (args.x, args.series, args.along)
+    # competitors on the x-axis have their styles in stacked bars, as in the other bars
+    args.stack_by_x = args.series is None and args.x == profile.series
     series = [args.series] if args.series is not None else []
     labels_key = ("labels", args.labels)
     if labels_key not in cache:
@@ -3622,6 +3840,10 @@ def output_figure(
         # results with empty keys can be baselines of `--normalize` or `--series-hline`
         dropna = args.normalize is None and args.series_hline is None
         data = aggregate(filtered, keys, args.agg, dropna=dropna)
+        if args.stack is not None:
+            if y.metric == LATENCY:
+                raise ValueError("--stack does not support latency, which is not additive")
+            data = add_stack(data, df, y, keys, args)
         if args.normalize is not None:
             # results with empty keys can be baselines, but have no positions to be drawn
             data = normalize(data, args.normalize, keys).dropna(subset=keys)

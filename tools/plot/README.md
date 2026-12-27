@@ -10,6 +10,7 @@
     - [Latency](#latency)
     - [Timelines and Phases](#timelines-and-phases)
     - [Metrics on Both Axes](#metrics-on-both-axes)
+    - [Stacked Bars](#stacked-bars)
     - [Sharing Legends among Figures](#sharing-legends-among-figures)
 - [Tables of Statistics](#tables-of-statistics)
 - [Environment of Measurement](#environment-of-measurement)
@@ -296,6 +297,36 @@ cpp-benchmark-plot results.csv -o fallback \
   --where impl!=std_mutex
 ```
 
+### Stacked Bars
+
+`--stack OP[,OP...]` splits bars (`--kind bar`) into operations that are parts of the metric of `-y`, which are stacked from the bottom in the given order. The rest of the metric is stacked at the top if any, and `--stack-rest` gives its name in legends (default: `Others`).
+
+```bash
+# allocated memory split into used and unused space (with a metric defined by a profile)
+cpp-benchmark-plot results.csv -o memory \
+  --kind bar -y memory:Allocated -x thread \
+  --stack Used --stack-rest Unused \
+  --where skew=1.0
+
+# total throughput split into operations
+cpp-benchmark-plot results.csv -o throughput_ops \
+  --kind bar -y throughput -x thread \
+  --stack Read,Update \
+  --where skew=1.0
+
+# percentages of used and unused space
+cpp-benchmark-plot results.csv -o memory_percent \
+  --kind bar -y memory:Allocated -x thread \
+  --stack Used --stack-rest Unused --stack-percent \
+  --where skew=1.0
+```
+
+- The heights of bars and error bars are those of `-y`, and also relative to baselines with `--normalize`. The sum of the operations must not exceed the metric of `-y`, so `--agg` other than `mean` may result in errors for repeated results.
+- All the segments have the hatch of each series, so that series are distinguished even in grayscale printing. The first operation is drawn in the same style as bars without `--stack`, and the others are filled with lighter colors, which are fixed by their positions in `--stack` to be consistent among figures. The rest is white, and has no hatches in series whose bars are also white (e.g., some variants of `--ablation`). Legends show the segments in gray after the series.
+- With `--series none`, segments have different colors and hatches instead, unless `-x` is the default column of `--series` (e.g., `-x impl`), whose values have their own styles as series. Shades of four or more segments are hard to distinguish, so split figures by series (e.g., `--series none --where impl=b-tree`) to show many operations.
+- `--stack-percent` draws segments as percentages of the metric of `-y`. Tables still have its values, and percentages of the segments are in Markdown files. It does not support `--error-bar`, `--normalize`, and `--yunit`.
+- `--stack` does not support latency (which is not additive), log-scale y-axes, and `op` as `-x` or `--series`.
+
 ### Sharing Legends among Figures
 
 Output figures without legends and a legend separately, and then arrange them in a paper or slides. The legend is in one row if it fits in the width where figures are put side by side: 316 mm in slides (SVG), and the text width (506 pt) or one column (241 pt) with `--per-row 2` or `col2` in papers (PDF). Otherwise, it is wrapped into as few rows as possible with a note to the standard error, and `--legend-ncol` fixes the number of columns. SVG figures have no legends by default, so `--legend none` is needed only for PDF figures.
@@ -316,8 +347,8 @@ cpp-benchmark-plot results.csv -o legend \
 
 Statistics drawn in each figure are also output as tables in two formats, whose rows and series are in the same order as in the figure. Figures only with legends (`--legend-only`) have no tables.
 
-- `tab/csv` has CSV files to be processed by other software. Each row has a point (or a quantile of a box) with names in the input files, `mean`, `median`, `std`, `min`, `max`, and `count` of repeated results, and `unit`. Values are always in the base units (i.e., ops/s, ns, and B), and `unit` is empty for relative values (`--normalize`).
-- `tab/md` has Markdown files to be read by people. Values (chosen by `--agg`) are rounded to four significant digits in the unit of the figure with display names, and always have their errors regardless of error bars in the figure: standard deviations (e.g., `12.18 ± 0.25`), or minimum and maximum values with `--error-bar minmax`. Each row has an x value with a column for each series, or a box with a column for each quantile.
+- `tab/csv` has CSV files to be processed by other software. Each row has a point (or a quantile of a box) with names in the input files, `mean`, `median`, `std`, `min`, `max`, and `count` of repeated results, and `unit`. Values are always in the base units (i.e., ops/s, ns, and B), and `unit` is empty for relative values (`--normalize`). Stacked bars have additional columns of their segments (`stack:<op>` and `stack:(rest)`).
+- `tab/md` has Markdown files to be read by people. Values (chosen by `--agg`) are rounded to four significant digits in the unit of the figure with display names, and always have their errors regardless of error bars in the figure: standard deviations (e.g., `12.18 ± 0.25`), or minimum and maximum values with `--error-bar minmax`. Each row has an x value with a column for each series, or a box with a column for each quantile. Stacked bars have additional columns of their segments without errors.
 
 With `--along`, both formats have a row for each point, and columns of CSV files are `x`, `x_std`, `x_min`, `x_max`, `x_count`, `y`, `y_std`, `y_min`, `y_max`, `y_count`, `x_unit`, and `y_unit`.
 
