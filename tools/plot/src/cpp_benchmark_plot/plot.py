@@ -332,6 +332,13 @@ REFERENCE_LINE_COLOR = "0.4"
 REFERENCE_LINE_STYLE = "--"
 REFERENCE_LINE_ZORDER = 1.5
 
+# horizontal reference lines in bar charts, which cross fills and hatches of bars and thus have
+# white edges to be distinguished from them (the widths are relative to `lines.linewidth`)
+BAR_REFERENCE_LINE_WIDTH_RATIO = 0.75
+BAR_REFERENCE_LINE_EDGED_WIDTH_RATIO = 1.875  # including edges on both sides
+BAR_REFERENCE_LINE_COLOR = "black"
+BAR_REFERENCE_LINE_STYLE = (0, (4, 1.5))
+
 # statistics of aggregated results divided by baselines of `--normalize`
 RELATIVE_STATS = ["y", "mean", "median", "std", "min", "max"]
 
@@ -1862,8 +1869,13 @@ def draw_reference_lines(
     ax: Any,
     xs: list[float],
     ys: list[float],
+    kind: str,
 ) -> None:
-    """Draw vertical and horizontal reference lines at positions on the axes."""
+    """Draw vertical and horizontal reference lines at positions on the axes.
+
+    Horizontal lines in bar charts are emphasized because they cross bars. The others are drawn
+    under lines and boxes or are vertical, and thus are kept inconspicuous.
+    """
     style = {
         "color": REFERENCE_LINE_COLOR,
         "linestyle": REFERENCE_LINE_STYLE,
@@ -1872,8 +1884,25 @@ def draw_reference_lines(
     }
     for x in xs:
         ax.axvline(x, **style)
+    if kind != "bar":
+        for y in ys:
+            ax.axhline(y, **style)
+        return
+    width = plt.rcParams["lines.linewidth"]
     for y in ys:
-        ax.axhline(y, **style)
+        ax.axhline(
+            y,
+            color="white",
+            linewidth=BAR_REFERENCE_LINE_EDGED_WIDTH_RATIO * width,
+            zorder=REFERENCE_LINE_ZORDER,
+        )
+        ax.axhline(
+            y,
+            color=BAR_REFERENCE_LINE_COLOR,
+            linestyle=BAR_REFERENCE_LINE_STYLE,
+            linewidth=BAR_REFERENCE_LINE_WIDTH_RATIO * width,
+            zorder=REFERENCE_LINE_ZORDER,  # over the white line added before
+        )
 
 
 def draw_series_hline(
@@ -2892,7 +2921,7 @@ def plot(
         vlines = [-math.log10(1 - v) for v in vlines]
     elif not numeric_x:
         vlines = [categorical_position(v, x_values, position) for v in vlines]
-    draw_reference_lines(ax, vlines, hlines)
+    draw_reference_lines(ax, vlines, hlines, args.kind)
     if args.ymax is not None:
         label_clipped_bars(ax, all_bars)
     raise_lines(ax)
@@ -2973,7 +3002,7 @@ def plot_parametric(
     if args.annotate:
         ax.margins(ANNOTATION_MARGIN)
     set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
-    draw_reference_lines(ax, *lines)
+    draw_reference_lines(ax, *lines, args.kind)
     raise_lines(ax)
     fill_log_ticks(ax, "x", args)
     fill_log_ticks(ax, "y", args)
