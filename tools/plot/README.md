@@ -150,6 +150,8 @@ Values of conditions can also be the following, which do not depend on machines 
 - `max()` and `min()` are the maximum and minimum values of a numeric column among rows satisfying the other conditions (e.g., `'thread=max()'`), which are applied after the other conditions.
 - An empty value matches empty cells, such as those of options omitted in some runs (e.g., `retry=` and `retry!=`, or `retry: ""` in config files). A column is numeric if its values other than empty cells are numbers.
 
+Empty cells of `--series` and `--along` are also drawn as a value of the column, which is the last one and named `none` by default (`--labels` renames series, e.g., `"": No fallback`). Those of `-x` have no positions on the axis, so they are not drawn and a note is output to the standard error; use `--series-hline` to draw them as horizontal lines (see [Relative Values and Reference Lines](#relative-values-and-reference-lines)).
+
 ### Throughput
 
 ```bash
@@ -269,7 +271,7 @@ cpp-benchmark-plot results.csv -o rw_throughput \
 
 ### Relative Values and Reference Lines
 
-`--normalize COL=VAL` divides values by those of a baseline with the same values of the other keys. The baseline is a value of `--series` (e.g., `impl=std_mutex` divides each series by `std_mutex` at the same x value for speedups) or `-x` (e.g., `thread=1` divides each x value by the result with one thread in the same series for scalability). Values and error bars are divided after aggregation (`--agg`), so the baseline itself is drawn at 1. An empty value selects results with empty cells as the baseline (e.g., `max_retry=` divides results by those without the option), which are not drawn because empty values have no positions on the axis. It does not support `--along` and box plots.
+`--normalize COL=VAL` divides values by those of a baseline with the same values of the other keys. The baseline is a value of `--series` (e.g., `impl=std_mutex` divides each series by `std_mutex` at the same x value for speedups) or `-x` (e.g., `thread=1` divides each x value by the result with one thread in the same series for scalability). Values and error bars are divided after aggregation (`--agg`), so the baseline itself is drawn at 1. An empty value selects results with empty cells as the baseline (e.g., `max_retry=` divides results by those without the option), which are not drawn if the column is `-x` because empty values have no positions on the axis. It does not support `--along` and box plots.
 
 `--vline` and `--hline` draw dashed reference lines at values in the units of the axes (e.g., `--hline 1` for relative values) or at `$COL`, a value of a column among results to plot (e.g., `$cpus` recorded by [cpp-benchmark-measure](../measure)), which must be unique among them. Units of metrics are chosen automatically, so fix them to give values of metrics (e.g., `--hline 10 --yunit Mops/s`). On x-axes at regular intervals, a value between x values is placed between them in proportion (e.g., 24 at the middle of 16 and 32). They are thin and gray to be inconspicuous, but horizontal ones in bar charts are black with white edges to be visible over fills and hatches of bars.
 

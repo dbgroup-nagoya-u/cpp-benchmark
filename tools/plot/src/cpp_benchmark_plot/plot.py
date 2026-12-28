@@ -274,6 +274,11 @@ HATCHES = [
 ]
 NUM_STYLES = len(COLORS) * len(MARKERS)
 
+# an empty value of `--series` and `--along` (e.g., an option omitted in some runs), which replaces
+# a missing value to be comparable, and its default display name
+EMPTY = ""
+EMPTY_NAME = "none"
+
 # a key of loaded labels for positions of series in the label file (`load_labels`), which is
 # never a key loaded from the file (a tuple) so as not to be overwritten by it
 SERIES_POSITIONS = ("series", "positions")
@@ -1361,14 +1366,50 @@ def aggregate(
     df: pd.DataFrame,
     keys: list[str],
     method: str,
-    dropna: bool = True,
 ) -> pd.DataFrame:
-    """Aggregate repeated results, dropping those with empty keys unless `dropna` is False."""
-    grouped = df.groupby(keys, sort=False, dropna=dropna)["value"]
+    """Aggregate repeated results, keeping those with empty keys (e.g., options omitted)."""
+    grouped = df.groupby(keys, sort=False, dropna=False)["value"]
     result = grouped.agg(["mean", "median", "std", "min", "max", "count"]).reset_index()
     result["y"] = result[method]
     result["std"] = result["std"].fillna(0.0)  # for error bars (see `undefined_std`)
     return result
+
+
+def drop_empty_x(
+    data: pd.DataFrame,
+    args: argparse.Namespace,
+) -> pd.DataFrame:
+    """Drop results with empty x values, which have no positions on the axis, with a note.
+
+    Those selected as baselines (`--series-hline` and `--normalize`) are not reported, and those of
+    `--series-hline` are kept to be drawn as horizontal lines.
+    """
+    mask = data[args.x].isna()
+    if not mask.any():
+        return data
+    for base in (args.series_hline, args.normalize):
+        col, _, values = parse_condition(base or "") or ("", "", [])
+        if col == args.x and "" in values:
+            return data if base == args.series_hline else data[~mask]
+    if mask.all():
+        raise ValueError(f"all the results have empty values of -x {args.x}")
+    print(
+        f"NOTE: results with empty values of '{args.x}' are not drawn in {args.output} (draw them "
+        f"by --series-hline {args.x}= or exclude them by --where {args.x}!=)",
+        file=sys.stderr,
+    )
+    return data[~mask]
+
+
+def fill_empty(
+    data: pd.DataFrame,
+    col: str,
+) -> pd.DataFrame:
+    """Replace empty values of a key column with `EMPTY` to draw them as one of the values."""
+    mask = data[col].isna()
+    if not mask.any():
+        return data
+    return data.assign(**{col: data[col].astype(object).mask(mask, EMPTY)})
 
 
 def filter_data(
@@ -1439,7 +1480,7 @@ def add_stack(
     rest = total.copy()
     for op in args.stack:
         filtered = filter_data(df, replace(y, op=op), keys, args)
-        part = aggregate(filtered, keys, args.agg, dropna=False)[[*keys, "y"]]
+        part = aggregate(filtered, keys, args.agg)[[*keys, "y"]]
         values = data[keys].merge(part, on=keys, how="left")["y"].set_axis(data.index)
         if y.zero_if_missing:
             values = values.fillna(0.0)
@@ -1548,6 +1589,7 @@ def order_series(
 ) -> tuple[list[Any], list[SeriesStyle]]:
     """Order series by the label file first and then by appearance (numbers in ascending order).
 
+    An empty value (e.g., an option omitted) is the last one unless it is in the label file.
     Styles are assigned by positions in the label file so that each series has the same
     style among figures even if some series are absent. Series not in the file follow them as
     groups of their own, but start from the first style if none are in the file (e.g.,
@@ -1555,9 +1597,10 @@ def order_series(
     """
     positions = labels.get(SERIES_POSITIONS, {})
     ordered = [v for key in positions for v in values if format_value(v) == key]
-    others = [v for v in values if v not in ordered]
+    others = [v for v in values if v not in ordered and v != EMPTY]
     if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
         others.sort()
+    others += [v for v in values if v not in ordered and v == EMPTY]
     styles = []
     drawn: dict[int, Any] = {}
     for v in ordered:
@@ -1587,10 +1630,10 @@ def order_x_values(
     """Order x values in ascending order, but operations as listed by `--where op=...`.
 
     Operations not listed (i.e., without `--where op=...`) follow in order of appearance in
-    the input files.
+    the input files. An empty value of `--along` is the last one.
     """
     if x != OP:
-        return sorted(values)
+        return sorted(v for v in values if v != EMPTY) + [v for v in values if v == EMPTY]
     listed = [v for c in conditions if c.startswith(f"{OP}=") for v in c[len(OP) + 1 :].split(",")]
     ordered = [v for v in dict.fromkeys(listed) if v in values]
     return ordered + [v for v in values if v not in ordered]
@@ -1600,8 +1643,9 @@ def display_name(
     value: Any,
     names: dict[Any, str],
 ) -> str:
-    """Return a display name of a series value."""
-    return names.get(value, names.get(format_value(value), format_value(value)))
+    """Return a display name of a value (`EMPTY_NAME` for empty ones without names)."""
+    text = format_value(value)
+    return names.get(value, names.get(text, text)) or EMPTY_NAME
 
 
 def style_round(
@@ -2976,7 +3020,7 @@ def plot_parametric(
             data[col] = data[col] / factor
 
     for s, k in zip(series_values, style_ids, strict=True):
-        sub = data[data[series_col] == s].sort_values(args.along)
+        sub = data[data[series_col] == s]  # sorted by the --along column
         style = line_style(k)
         ax.errorbar(
             sub["x"],
@@ -2990,7 +3034,7 @@ def plot_parametric(
             offset = ANNOTATION_OFFSET_RATIO * plt.rcParams["font.size"]
             for v, px, py in zip(sub[args.along], sub["x"], sub["y"], strict=True):
                 ax.annotate(
-                    format_value(v),
+                    display_name(v, {}),
                     (px, py),
                     xytext=(offset, offset),
                     textcoords="offset points",
@@ -3208,7 +3252,7 @@ def tabulate(
     if args.x == PERCENTILE:
         x_texts = [format_percent(v) for v in x_order]
     else:
-        x_texts = [display_name(v, x_names) or "none" for v in x_order]
+        x_texts = [display_name(v, x_names) for v in x_order]
     series_names = [display_name(s, labels["series"]) for s in series_values]
     x_label = args.xlabel or axis.get(args.x, args.x)
     name = axis.get("y", y.label)
@@ -3268,7 +3312,7 @@ def tabulate_parametric(
     data, series_col, series_values, _ = assign_series(data, args, labels)
     data = undefined_std(undefined_std(data), "x_std", "x_count")
     data = data.assign(_s=data[series_col].map(series_values.index))
-    data = data.sort_values(["_s", args.along])
+    data = data.sort_values("_s", kind="stable")  # sorted by the --along column
 
     axis = labels["axis"]
     x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
@@ -3282,7 +3326,7 @@ def tabulate_parametric(
     rows = [
         [
             *([display_name(row[series_col], labels["series"])] if has_series else []),
-            format_value(row[args.along]),
+            display_name(row[args.along], {}),
             format_cell(row, ("x", "x_std", "x_min", "x_max"), x_factor, args.error_bar),
             format_cell(row, ("y", "std", "min", "max"), y_factor, args.error_bar),
         ]
@@ -3751,7 +3795,7 @@ def merge_metrics(
     ):
         if spec.zero_if_missing:
             data[cols] = data[cols].fillna(0.0)
-    return data.dropna().reset_index(drop=True)
+    return data.dropna(subset=["x", "y"]).reset_index(drop=True)
 
 
 def reference_lines(
@@ -3866,16 +3910,16 @@ def output_figure(
         y = parse_metric_spec(args.y, args.x, args.kind, op_as_key, profile)
         keys = [args.x, *series] + ([PERCENTILE] if args.kind == "box" else [])
         filtered = filter_data(df, y, keys, args)
-        # results with empty keys can be baselines of `--normalize` or `--series-hline`
-        dropna = args.normalize is None and args.series_hline is None
-        data = aggregate(filtered, keys, args.agg, dropna=dropna)
+        data = aggregate(filtered, keys, args.agg)
         if args.stack is not None:
             if y.metric == LATENCY:
                 raise ValueError("--stack does not support latency, which is not additive")
             data = add_stack(data, df, y, keys, args)
         if args.normalize is not None:
-            # results with empty keys can be baselines, but have no positions to be drawn
-            data = normalize(data, args.normalize, keys).dropna(subset=keys)
+            data = normalize(data, args.normalize, keys)
+        data = drop_empty_x(data, args)  # after using them as baselines
+        for col in series:
+            data = fill_empty(data, col)
         if args.print_data:
             print(data.drop(columns="y").to_string(index=False))
         plot(data.copy(), args, y, labels, reference_lines(filtered, args))
@@ -3893,6 +3937,10 @@ def output_figure(
         data = merge_metrics(xs, ys, keys, x, y)
         if data.empty:
             raise ValueError("no results have both metrics of -x and -y")
+        for col in keys:
+            data = fill_empty(data, col)
+        order = order_x_values(list(data[args.along].unique()), args.along, args.where)
+        data = data.iloc[data[args.along].map(order.index).argsort(kind="stable")]
         if args.print_data:
             print(data.to_string(index=False))
         plot_parametric(data.copy(), args, x, y, labels, reference_lines(filtered, args))
