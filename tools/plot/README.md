@@ -152,6 +152,8 @@ Values of conditions can also be the following, which do not depend on machines 
 
 Empty cells of `--series` and `--along` are also drawn as a value of the column, which is the last one and named `none` by default (`--labels` renames series, e.g., `"": No fallback`). Those of `-x` have no positions on the axis, so they are not drawn and a note is output to the standard error; use `--series-hline` to draw them as horizontal lines (see [Relative Values and Reference Lines](#relative-values-and-reference-lines)).
 
+Values of `-x` and `--along` are in ascending order if they are numbers. Texts and operations are in the order listed by `COL=VAL[,VAL...]` in `--where` (e.g., `dataset=uniform,imdb`), and texts not listed follow in ascending order, where numbers precede the others (e.g., `4`, `16`, and `max`). The order of `--series` is fixed by `--labels` (see [Display Names](#display-names)).
+
 ### Throughput
 
 ```bash
@@ -260,7 +262,7 @@ cpp-benchmark-plot results.csv -o throughput_phase \
 
 ### Metrics on Both Axes
 
-To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values beside the points. With `--along`, `--logx` uses a log10-scale x-axis (give a base to change it, e.g., `--logx 2`). Missing throughput (i.e., operations not executed) is regarded as zero.
+To compare two metrics like recall/latency curves of approximate nearest neighbor search, specify metrics for both `-x` and `-y` in the same format, and give a column to `--along`. Points of each series are connected in ascending order of the `--along` column, and `--annotate` writes its values (renamed by `values` of `--labels`) around the points so that they do not overlap if possible. With `--along`, `--logx` uses a log10-scale x-axis (give a base to change it, e.g., `--logx 2`). Missing throughput (i.e., operations not executed) is regarded as zero.
 
 ```bash
 # read/update throughput of each implementation over the number of threads
@@ -457,6 +459,8 @@ axis:
   thread: Number of threads
   x: Read throughput  # the x-axis label of a metric with `--along` (without units)
   y: Throughput  # the y-axis label without units
+values:  # names of values on `-x` and `--along`
+  max_retry: {0: Immediate, "": No fallback}  # an empty string for empty cells
 abbreviations:  # words replaced in axis labels longer than the axes
   latency: lat.
   throughput: thr.

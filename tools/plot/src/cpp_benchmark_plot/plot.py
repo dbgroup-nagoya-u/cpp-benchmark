@@ -95,6 +95,8 @@ from matplotlib.container import ErrorbarContainer  # noqa: E402
 from matplotlib.layout_engine import ConstrainedLayoutEngine  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
+from matplotlib.path import Path as Path2D  # noqa: E402
+from matplotlib.text import Text  # noqa: E402
 from matplotlib.ticker import (  # noqa: E402
     AutoMinorLocator,
     FixedLocator,
@@ -102,7 +104,7 @@ from matplotlib.ticker import (  # noqa: E402
     MultipleLocator,
     NullFormatter,
 )
-from matplotlib.transforms import ScaledTranslation  # noqa: E402
+from matplotlib.transforms import Bbox, ScaledTranslation  # noqa: E402
 
 from cpp_benchmark_plot.environment import summarize_environment  # noqa: E402
 from cpp_benchmark_plot.markdown import markdown_table  # noqa: E402
@@ -298,6 +300,16 @@ MINOR_GRID_ALPHA = 0.25
 ANNOTATION_FONTSIZE_RATIO = 0.75
 ANNOTATION_OFFSET_RATIO = 0.25
 ANNOTATION_MARGIN = 0.08
+
+# candidates of directions and distances (relative to the above offset) of annotations from their
+# points in order of priority (see `place_annotations`)
+ANNOTATION_DIRECTIONS = ((1, 1), (-1, 1), (1, -1), (-1, -1), (0, 1), (0, -1), (1, 0), (-1, 0))
+ANNOTATION_DISTANCES = (0.5, 1.0, 2.0, 4.0, 6.0)
+
+# the minimum distance of annotations connected with their points by lines, and the width of the
+# lines relative to `lines.linewidth`
+ANNOTATION_CONNECTED_DISTANCE = 2.0
+ANNOTATION_LINE_WIDTH_RATIO = 0.4
 
 # the width of error bars relative to `lines.linewidth`
 ERRORBAR_WIDTH_RATIO = 0.6
@@ -1627,16 +1639,35 @@ def order_x_values(
     x: str,
     conditions: list[str],
 ) -> list[Any]:
-    """Order x values in ascending order, but operations as listed by `--where op=...`.
+    """Order values of `-x` or `--along`.
 
-    Operations not listed (i.e., without `--where op=...`) follow in order of appearance in
-    the input files. An empty value of `--along` is the last one.
+    Numbers are in ascending order. Operations and texts are in the order listed by `--where`
+    (e.g., `dataset=uniform,imdb`). Operations not listed follow in order of appearance in the
+    input files, and texts not listed follow in ascending order, where numbers in them precede the
+    others (e.g., `4`, `16`, and `max`). An empty value of `--along` is the last one unless listed.
     """
-    if x != OP:
+    if x != OP and not any(isinstance(v, str) and v != EMPTY for v in values):
         return sorted(v for v in values if v != EMPTY) + [v for v in values if v == EMPTY]
-    listed = [v for c in conditions if c.startswith(f"{OP}=") for v in c[len(OP) + 1 :].split(",")]
-    ordered = [v for v in dict.fromkeys(listed) if v in values]
-    return ordered + [v for v in values if v not in ordered]
+    parsed = [parse_condition(c) for c in conditions]
+    listed = [v for c in parsed if c is not None and c[:2] == (x, "=") for v in c[2]]
+    names = {format_value(v): v for v in values}
+    ordered = [names[v] for v in dict.fromkeys(listed) if v in names]
+    others = [v for v in values if v not in ordered]
+    if x != OP:
+        others.sort(key=text_order)
+    return ordered + others
+
+
+def text_order(
+    value: Any,
+) -> tuple[int, float, str]:
+    """Return a key to sort texts in order of numbers, the others, and an empty value."""
+    text = format_value(value)
+    if text == EMPTY:
+        return 2, 0.0, text
+    if is_number(text) and not math.isnan(float(text)):
+        return 0, float(text), text
+    return 1, 0.0, text
 
 
 def display_name(
@@ -1646,6 +1677,15 @@ def display_name(
     """Return a display name of a value (`EMPTY_NAME` for empty ones without names)."""
     text = format_value(value)
     return names.get(value, names.get(text, text)) or EMPTY_NAME
+
+
+def value_names(
+    labels: dict[str, dict[Any, Any]],
+    col: str,
+) -> dict[Any, str]:
+    """Return display names of values of a column on `-x` or `--along`."""
+    names = labels["series"] if col == OP else {}
+    return {**names, **labels.get("values", {}).get(col, {})}
 
 
 def style_round(
@@ -2666,6 +2706,75 @@ def fit_figure(
     place_ylabel(fig, ax)
 
 
+def crosses(
+    box: Bbox,
+    start: np.ndarray,
+    end: np.ndarray,
+) -> bool:
+    """Return True if a line segment crosses a box."""
+    if not np.isfinite([start, end]).all():
+        return False
+    return Path2D([start, end]).intersects_bbox(box, filled=False)
+
+
+def place_annotations(
+    fig: Any,
+    ax: Any,
+    annotations: list[Any],
+    lines_xy: list[np.ndarray],
+) -> None:
+    """Place annotations around their points to avoid overlaps (`--annotate`).
+
+    Each annotation is placed at the candidate with the least penalty in order of points. It is
+    penalized most for overlapping the other annotations and the outside of the axes, next for
+    overlapping markers and being nearer to other points than its own, and then for crossing lines.
+    Among those with the same penalty, the nearest and first one is chosen. Annotations apart from
+    their points are connected with them by thin lines.
+    """
+    if not annotations:
+        return
+    fig.draw_without_rendering()  # fix the layout to compute positions in pixels
+    renderer = fig.canvas.get_renderer()
+    pixels = fig.dpi / 72  # per point
+    gap = ANNOTATION_OFFSET_RATIO * plt.rcParams["font.size"] * pixels
+    radius = plt.rcParams["lines.markersize"] / 2 * pixels
+    lines = [ax.transData.transform(xy) for xy in lines_xy]
+    points = np.concatenate(lines)
+    markers = [Bbox.from_extents(*(p - radius), *(p + radius)) for p in points]
+    segments = [segment for xy in lines for segment in itertools.pairwise(xy)]
+    frame = ax.get_window_extent(renderer)
+    placed: list[Bbox] = []
+    for annotation in annotations:
+        point = ax.transData.transform(annotation.xy)
+        extent = Text.get_window_extent(annotation, renderer)  # without the connecting line
+        half = np.array([extent.width, extent.height]) / 2
+        best = None
+        for scale in ANNOTATION_DISTANCES:
+            for direction in ANNOTATION_DIRECTIONS:
+                unit = np.array(direction) / np.hypot(*direction)
+                center = point + np.array(direction) * half + unit * (radius + gap * scale)
+                box = Bbox.from_extents(*(center - half), *(center + half))
+                inside = frame.x0 <= box.x0 <= box.x1 <= frame.x1 and (
+                    frame.y0 <= box.y0 <= box.y1 <= frame.y1
+                )
+                # distances from the box to its own point and the nearest one
+                own, nearest = (
+                    np.hypot(*np.maximum(np.abs(p - center) - half, 0).T).min()
+                    for p in (point[np.newaxis], points)
+                )
+                penalty = (
+                    100 * (sum(box.overlaps(b) for b in placed) + (not inside))
+                    + 10 * (sum(box.overlaps(b) for b in markers) + bool(nearest < own - 0.1))
+                    + sum(crosses(box, *segment) for segment in segments)
+                )
+                if best is None or penalty < best[0]:
+                    best = (penalty, center, box, scale >= ANNOTATION_CONNECTED_DISTANCE)
+        _, center, box, connected = best
+        annotation.set_position(tuple((center - point) / pixels))
+        annotation.arrow_patch.set_visible(connected)
+        placed.append(box)
+
+
 def draw_legend_alone(
     fig: Any,
     handles: list[Any],
@@ -2807,10 +2916,12 @@ def plot(
     nines = is_dist and not args.categorical_x  # percentiles on a "nines" scale
     is_box = args.kind == "box"
     x_values = order_x_values(list(data[args.x].unique()), args.x, args.where)
+    x_names = value_names(labels, args.x)
     x_styles = None  # styles for each x value if bars/boxes are colored by x values
     if args.kind in ("bar", "box") and args.series is None:
         # use the same colors as series (e.g., `-x impl`)
         x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.ablation)
+        x_names = series_labels
     numeric_x = (
         args.kind == "line"
         and not args.categorical_x
@@ -2941,16 +3052,13 @@ def plot(
     elif x_styles is None and pd.api.types.is_numeric_dtype(data[args.x]):
         xticks = XTicks(
             [position[v] for v in x_values],
-            [format_value(v) for v in x_values],
+            [display_name(v, x_names) for v in x_values],
             [float(v) for v in x_values],
         )
     else:
         xticks = XTicks(
             [position[v] for v in x_values],
-            [
-                display_name(v, series_labels) if x_styles or args.x == OP else format_value(v)
-                for v in x_values
-            ],
+            [display_name(v, x_names) for v in x_values],
             None,
         )
     xticks.apply(ax, list(range(len(xticks.positions))))  # also replaces minor ticks of log axes
@@ -3019,6 +3127,8 @@ def plot_parametric(
         for col in cols:
             data[col] = data[col] / factor
 
+    along_names = value_names(labels, args.along)
+    lines_xy, annotations = [], []
     for s, k in zip(series_values, style_ids, strict=True):
         sub = data[data[series_col] == s]  # sorted by the --along column
         style = line_style(k)
@@ -3030,17 +3140,28 @@ def plot_parametric(
             label=display_name(s, series_labels),
             **style,
         )
+        lines_xy.append(sub[["x", "y"]].to_numpy(dtype=float))
         if args.annotate:
-            offset = ANNOTATION_OFFSET_RATIO * plt.rcParams["font.size"]
             for v, px, py in zip(sub[args.along], sub["x"], sub["y"], strict=True):
-                ax.annotate(
-                    display_name(v, {}),
+                annotation = ax.annotate(
+                    display_name(v, along_names),
                     (px, py),
-                    xytext=(offset, offset),
+                    xytext=(0, 0),  # placed by `place_annotations`
                     textcoords="offset points",
                     fontsize=ANNOTATION_FONTSIZE_RATIO * plt.rcParams["font.size"],
                     color=style["color"],
+                    ha="center",
+                    va="center",
+                    arrowprops={
+                        "arrowstyle": "-",
+                        "color": style["color"],
+                        "linewidth": ANNOTATION_LINE_WIDTH_RATIO * plt.rcParams["lines.linewidth"],
+                        "shrinkA": 0,
+                        "shrinkB": plt.rcParams["lines.markersize"] / 2,
+                    },
                 )
+                annotation.set_in_layout(False)
+                annotations.append(annotation)
 
     # axes (with margins to keep annotations inside them)
     if args.annotate:
@@ -3058,9 +3179,12 @@ def plot_parametric(
     axis_labels = labels.get("axis", {})
     ax.set_xlabel(args.xlabel or f"{axis_labels.get('x', x.label)} [{x_unit}]")
     ax.set_ylabel(args.ylabel or y_label(axis_labels.get("y", y.label), y_unit, args))
-    save_figure(
-        fig, ax, args, len(series_values), [], lambda: fit_figure(fig, ax, args, labels, None)
-    )
+
+    def fit() -> None:
+        fit_figure(fig, ax, args, labels, None)
+        place_annotations(fig, ax, annotations, lines_xy)
+
+    save_figure(fig, ax, args, len(series_values), [], fit)
 
 
 ################################################################################
@@ -3223,7 +3347,7 @@ def tabulate(
         x_order = list(baselines[args.x].unique())
         data = pd.concat([baselines, drawn])
     x_values = list(drawn[args.x].unique())
-    x_names = labels["series"] if args.x == OP else {}
+    x_names = value_names(labels, args.x)
     if args.kind in ("bar", "box") and args.series is None:
         x_order += order_series(x_values, labels, args.ablation)[0]
         x_names = labels["series"]
@@ -3320,13 +3444,14 @@ def tabulate_parametric(
     x_label = args.xlabel or f"{axis.get('x', x.label)} [{x_unit}]"
     ylabel = args.ylabel or y_label(axis.get("y", y.label), y_unit, args)
     has_series = args.series is not None
+    along_names = value_names(labels, args.along)
     header = [axis.get(args.along, args.along), x_label, ylabel]
     if has_series:
         header.insert(0, axis.get(args.series, args.series))
     rows = [
         [
             *([display_name(row[series_col], labels["series"])] if has_series else []),
-            display_name(row[args.along], {}),
+            display_name(row[args.along], along_names),
             format_cell(row, ("x", "x_std", "x_min", "x_max"), x_factor, args.error_bar),
             format_cell(row, ("y", "std", "min", "max"), y_factor, args.error_bar),
         ]
@@ -3400,7 +3525,8 @@ def build_parser(
         "--along",
         metavar="COLUMN",
         help="plot metrics on both axes (-x and -y) and connect points of each series in "
-        "ascending order of this column (e.g., thread)",
+        "order of this column (e.g., thread), which is ascending unless texts are listed by "
+        "--where",
     )
     parser.add_argument(
         "--annotate",
@@ -3603,7 +3729,8 @@ def build_parser(
         "--labels",
         type=Path,
         help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
-        "axis: {COLUMN|x|y: NAME}, abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
+        "axis: {COLUMN|x|y: NAME}, values: {COLUMN: {VALUE: NAME}}, "
+        "abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
         "where series in a group share a style (see --ablation) and styles start from the first "
         "entry",
     )
@@ -3827,6 +3954,9 @@ def load_labels(
     styles = labels.get("styles", {})
     if unknown := [k for k in styles if k != "first"]:
         raise ValueError(f"{path}: unknown keys in 'styles': {', '.join(map(str, unknown))}")
+    for col, names in labels.get("values", {}).items():
+        if not isinstance(names, dict) or any(isinstance(v, dict) for v in names.values()):
+            raise ValueError(f"{path}: 'values' requires a mapping of names for column '{col}'")
     names, positions = series_positions(labels.get("series", {}), styles.get("first"), path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
     names = {**profile.op_labels, **names}  # operations can also be series
