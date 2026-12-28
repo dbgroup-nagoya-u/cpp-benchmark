@@ -24,8 +24,11 @@ lexicographical order, and `metric,op,stat,value` output by the binary. Paramete
 options with defaults are varied one at a time, while the others are fixed to their defaults.
 
 Examples:
-  # measure with a config file and output results to a CSV file, which is compressed into
-  # results.csv.zst after all the runs are completed
+  # measure with a config file and output results to out/raw/config.csv beside it, which is
+  # compressed into config.csv.zst after all the runs are completed
+  %(prog)s ./build/bench config.yaml
+
+  # output results to a given CSV file
   %(prog)s ./build/bench config.yaml -o results.csv
 
   # add results to an existing CSV file (its header must match)
@@ -81,6 +84,10 @@ DESCRIPTION = __doc__
 
 # keys of a config file other than CLI options of a benchmark binary
 CONFIG_KEYS = {"template", "params", "repeat"}
+
+# the directory of default output files in that of a config file, and a name for standard output
+DEFAULT_OUTPUT_DIR = Path("out/raw")
+STDOUT = "-"
 
 # a suffix added to output files compressed after measurement and their compression level
 COMPRESSED_SUFFIX = ".zst"
@@ -940,8 +947,9 @@ def restore_file(path: Path) -> None:
 def open_output(path: Path | None, header: str, append: bool) -> tuple[TextIO, bool]:
     """Open an output file, and return it with a flag for writing the header.
 
-    The directory of an output file is created if it does not exist. An output file compressed
-    after the previous measurement is restored to add results.
+    Results are written to standard output if `path` is None. The directory of an output file is
+    created if it does not exist. An output file compressed after the previous measurement is
+    restored to add results.
     """
     if path is None:
         return sys.stdout, True
@@ -1056,6 +1064,11 @@ class Progress:
             f"{total - len(self.done)} of {total} runs remain ({len(self.done)} done, "
             f"{len(self.failed)} failed, {int(self.interrupted is not None)} interrupted)"
         )
+
+
+def default_output(config: Path) -> Path:
+    """Return the default output file of a config file (e.g., bin/out/raw/a.csv for bin/a.yaml)."""
+    return config.parent / DEFAULT_OUTPUT_DIR / f"{config.stem}.csv"
 
 
 def journal_path(output: Path) -> Path:
@@ -1350,8 +1363,10 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
         "-o",
         "--output",
         type=Path,
-        help="an output CSV file (default: standard output), which is compressed into "
-        f"<output>{COMPRESSED_SUFFIX} with its log after all the runs are completed",
+        help=f"an output CSV file (default: {DEFAULT_OUTPUT_DIR}/<name of the config file>.csv in "
+        "the directory of the config file), which is compressed into "
+        f"<output>{COMPRESSED_SUFFIX} with its log after all the runs are completed; "
+        f"'{STDOUT}' outputs results to standard output without a log",
     )
     parser.add_argument(
         "--append",
@@ -1414,6 +1429,7 @@ def start(
             out.write(header + "\n")
             out.flush()
             return measure(bench_bin, config, runs, out, log)
+        log(f"NOTE: results are output to {output}")
         with Journal(journal_path(output)) as journal:
             if not write_header:
                 previous = load_progress(journal.path)
@@ -1514,9 +1530,13 @@ def main(
     parser = build_parser(profile)
     argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = default_output(args.config)
+    elif str(args.output) == STDOUT:
+        args.output = None
     for name in ("append", "resume"):
         if getattr(args, name) and args.output is None:
-            parser.error(f"--{name} requires -o")
+            parser.error(f"--{name} requires an output file")
     if args.output is not None and args.output.suffix == COMPRESSED_SUFFIX:
         args.output = args.output.with_suffix("")  # compressed after measurement
     if args.append and args.resume:
@@ -1530,6 +1550,7 @@ def main(
         runs = build_runs(config, args.vary)
         header = csv_row(config.header())
         if args.dry_run:
+            print(f"# output: {args.output or 'standard output'}")
             show_plan(config, runs, header)
             if args.resume:
                 progress, _ = prepare_resume(args.output, make_plan(args.bench_bin, config, runs))

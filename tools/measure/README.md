@@ -46,7 +46,10 @@ Scripts beside `pyproject.toml` can be run directly in the same environment with
 Give a benchmark binary and a config file. Progress and errors are output to stderr.
 
 ```bash
-# measure with a config file and output results to a CSV file
+# measure with a config file and output results to out/raw/config.csv beside it
+cpp-benchmark-measure ./build/release/bench config.yaml
+
+# output results to a given CSV file
 cpp-benchmark-measure ./build/release/bench config.yaml -o results.csv
 
 # add results to an existing CSV file (its header must match)
@@ -66,6 +69,8 @@ cpp-benchmark-measure ./build/release/bench config.yaml -o trial.csv \
   --set repeat=1 size=1e6 duration=1 'num_thread=[1, 2]'
 ```
 
+- Results are output to `out/raw/<name>.csv` in the directory of the config file `<name>.yaml` by default (e.g., `bin/out/raw/sample.csv` for `bin/sample.yaml`), regardless of the working directory. `--append` and `--resume` also use this file unless `-o` is given.
+- `-o -` outputs results to the standard output, in which case neither logs nor compressed files are output.
 - The directory of the output file is created if it does not exist.
 - An existing output file is not overwritten: `--append` adds results without a header if the header of the file matches, and the command fails before measurement otherwise.
 - Results are output after each run. If a run fails, the command reports it and continues the others, and finally exits with an error.
