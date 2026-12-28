@@ -20,7 +20,9 @@
 // C++ standard libraries
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -284,6 +286,37 @@ auto OutputsAsCSV()  //
     -> bool;
 
 /**
+ * @retval true if `--memory_timeline` is given.
+ * @retval false otherwise.
+ */
+auto OutputsMemoryTimeline()  //
+    -> bool;
+
+/**
+ * @brief Read a baseline of memory timelines if `--memory_timeline` is given.
+ *
+ * @return The RSS given by `ReadMemoryUsage`, or `std::nullopt` if memory
+ * timelines are disabled.
+ * @note Call this function before constructing a benchmark target, and give
+ * the result to `ApplyFlags`.
+ */
+auto ReadMemoryBaseline()  //
+    -> std::optional<uint64_t>;
+
+/**
+ * @brief Check combinations of the command line options of this library.
+ *
+ * Abseil Flags checks each option separately, so this function checks those
+ * depending on others (e.g., `--memory_timeline` requires a positive
+ * `--timeline_interval`). If any combination is invalid, this function outputs
+ * an error message to stderr and exits with `EXIT_FAILURE` as Abseil Flags
+ * does for invalid values.
+ *
+ * @note Call this function right after `absl::ParseCommandLine`.
+ */
+void ValidateFlags();
+
+/**
  * @brief Show the command line options of this library with `--help` and
  * `--helpshort` in addition to those defined in the main source file.
  *
@@ -297,14 +330,25 @@ void AddFlagsToHelp();
  *
  * @tparam Builder A class of `Benchmarker::Builder`.
  * @param builder A builder of benchmarks.
+ * @param memory_baseline A baseline of memory timelines given by
+ * `ReadMemoryBaseline` (required if `--memory_timeline` is given).
  * @throw std::out_of_range if thread IDs cannot be reserved for the number of
  * worker threads.
+ * @throw std::invalid_argument if `--memory_timeline` is given without a
+ * baseline.
  */
 template <class Builder>
 void
 ApplyFlags(  //
-    Builder& builder)
+    Builder& builder,
+    const std::optional<uint64_t> memory_baseline = std::nullopt)
 {
+  if (OutputsMemoryTimeline() && !memory_baseline) {
+    throw std::invalid_argument{"--memory_timeline requires a baseline by ReadMemoryBaseline."};
+  }
+  if (memory_baseline) {
+    builder.SetMemoryBaseline(*memory_baseline);
+  }
   builder.SetThreadNum(GetThreadNum());
   builder.SetTimeOut(GetTimeOut());
   builder.SetRandomSeed(GetRandomSeed());
@@ -330,6 +374,7 @@ ABSL_DECLARE_FLAG(::dbgroup::thread::AffinityPolicy, affinity);
 ABSL_DECLARE_FLAG(::dbgroup::benchmark::flags::TimelineInterval, timeline_interval);
 ABSL_DECLARE_FLAG(::dbgroup::benchmark::flags::TargetLatency, target_latency);
 ABSL_DECLARE_FLAG(bool, csv);
+ABSL_DECLARE_FLAG(bool, memory_timeline);
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 #endif  // DBGROUP_BENCHMARK_ABSL_FLAGS_HPP_

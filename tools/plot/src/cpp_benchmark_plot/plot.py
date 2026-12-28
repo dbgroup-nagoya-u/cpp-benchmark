@@ -16,6 +16,9 @@
 
 """Plot results of benchmarks with cpp-benchmark in CSV format as SVG or PDF figures.
 
+Statistics drawn in each figure are also output as tables in CSV and Markdown formats, and the
+environment of measurement recorded by cpp-benchmark-measure is summarized in Markdown.
+
 Each row of the CSV files ends with four columns output by cpp-benchmark with `--csv`
 (`metric,op,stat,value`), to which benchmark scripts may prepend their own columns (e.g.,
 implementations and the number of threads). The names of columns are given by a header of the
@@ -43,6 +46,10 @@ Examples (with columns `impl,thread,skew` prepended):
   %(prog)s results.csv --columns impl,thread,skew -y throughput -x time \
     --where thread=8 skew=1.0 -o fig
 
+  # memory usage over time (with `Builder::SetMemoryBaseline`)
+  %(prog)s results.csv --columns impl,thread,skew -y rss -x time \
+    --where thread=8 skew=1.0 -o fig
+
   # throughput of each phase (with `OPIter::GetPhase`)
   %(prog)s results.csv --columns impl,thread,skew -y throughput -x phase --kind bar \
     --where thread=8 skew=1.0 -o fig
@@ -65,8 +72,9 @@ import os
 import re
 import string
 import sys
+import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -83,13 +91,28 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen  # noqa: E402
 from fontTools.ttLib import TTFont, newTable  # noqa: E402
 from matplotlib import colors as mcolors  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
+from matplotlib.container import ErrorbarContainer  # noqa: E402
 from matplotlib.layout_engine import ConstrainedLayoutEngine  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
+from matplotlib.path import Path as Path2D  # noqa: E402
+from matplotlib.text import Text  # noqa: E402
 from matplotlib.ticker import (  # noqa: E402
+    AutoMinorLocator,
     FixedLocator,
     FuncFormatter,
+    MultipleLocator,
     NullFormatter,
 )
+from matplotlib.transforms import Bbox, ScaledTranslation  # noqa: E402
+
+from cpp_benchmark_plot.environment import summarize_environment  # noqa: E402
+from cpp_benchmark_plot.markdown import markdown_table  # noqa: E402
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
 
 ################################################################################
 # Constants
@@ -151,9 +174,30 @@ KEY_OPERATORS = ("!=", "<", "<=", ">", ">=")
 # a value in the `metric` column for latency, whose `stat` column has quantiles
 LATENCY = "Latency"
 
+# a metric name of memory usage in timelines, which is built in like latency (`-y rss`)
+RSS = "RSS"
+
 
 # formats of output files (the first one is the default)
 OUTPUT_FORMATS = ["svg", "pdf"]
+
+# a top-level key of config files ignored to define anchors of YAML in it
+DEFINITIONS_KEY = "definitions"
+
+# a suffix of input files compressed by Zstandard
+COMPRESSED_SUFFIX = ".zst"
+
+# a directory of figures in output paths, which is replaced for tables (see `table_path`)
+FIGURE_DIR = "fig"
+
+# a directory of tables, which has a directory for each format (i.e., `csv` and `md`)
+TABLE_DIR = "tab"
+
+# a directory of summaries of environments, which has a Markdown file for each input file
+ENVIRONMENT_DIR = "env"
+
+# the number of significant digits of values in Markdown tables
+TABLE_DIGITS = 4
 
 # preset figure widths (the width of one column in two-column formats or a figure in a slide)
 WIDTH_PRESETS = {
@@ -162,10 +206,35 @@ WIDTH_PRESETS = {
     "slide": "10.5cm",  # a figure in a 16:9 slide (33.867 cm x 19.05 cm) in PowerPoint
 }
 
-# default figure widths and aspect ratios (height / width) for each output format
-# (SVG for slides and PDF for papers)
-DEFAULT_WIDTHS = {"svg": "slide", "pdf": "acm"}
-DEFAULT_ASPECTS = {"svg": 6 / 10.5, "pdf": 0.5}  # 10.5 cm x 6 cm for SVG
+# figure widths and aspect ratios (height / width) for the number of figures put side by side in a
+# 16:9 slide (SVG) or the text width of two-column papers (PDF), where margins are left among them
+ROW_SIZES = {
+    "svg": {"4": ("78mm", 60 / 78), "3": ("105mm", 60 / 105), "2": ("158mm", 80 / 158)},
+    "pdf": {
+        "4": ("42.5mm", 0.6),
+        "3": ("57mm", 0.55),
+        "2": ("acm", 0.5),  # a figure in each column
+        "col2": ("41.5mm", 0.75),  # two figures in one column, which are taller than those of 4
+    },
+}
+DEFAULT_PER_ROW = "4"
+
+# the maximum widths of legends output alone for the number of figures put side by side, where a PDF
+# figure of a half of the text width and two figures in one column are put with their legends in it
+LEGEND_WIDTHS = {
+    "svg": {"4": "316mm", "3": "316mm", "2": "316mm"},  # without margins of a slide
+    # the text width or one column of acmart (sigconf, etc.)
+    "pdf": {"4": "506pt", "3": "506pt", "2": "acm", "col2": "acm"},
+}
+
+# spaces between rows of legends output alone in the ratio to the font size (0.5 in matplotlib)
+LEGEND_ROW_SPACING = 0.2
+
+# a resolution to measure widths of legends, where glyphs are hardly rounded to pixels as in SVG/PDF
+LEGEND_DPI = 1200
+
+# default aspect ratios for each output format if a width is given by `--width`
+DEFAULT_ASPECTS = {"svg": 6 / 10.5, "pdf": 0.5}
 
 # default legend locations for each output format (slides share a legend output separately)
 DEFAULT_LEGENDS = {"svg": "none", "pdf": "top"}
@@ -191,13 +260,37 @@ UNITS = {
     "bytes": [(1, "B"), (2**10, "KiB"), (2**20, "MiB"), (2**30, "GiB")],
 }
 
-# styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns)
+# styles distinguishable in grayscale (Okabe-Ito colors with markers/patterns), where styles beyond
+# the colors reuse them in the second round with other markers and hatches (see `line_style` and
+# `patch_style`), and those beyond the second round repeat them; all the markers in the first round
+# have insides large enough to tell their filling (see `VARIANT_STYLES`)
 COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000", "#999999"]
-MARKERS = ["o", "s", "^", "D", "v", "x", "+", "*"]
+MARKERS = [
+    ["o", "s", "^", "D", "v", "<", ">", "d"],
+    ["P", "X", "h", "p", "*", (4, 1, 0), "x", "+"],  # (4, 1, 0): a four-pointed star
+]
 LINESTYLES = ["-", "--", "-.", ":"]
-HATCHES = ["", "//", "\\\\", "xx", "..", "--", "++", "oo"]
+HATCHES = [
+    ["", "//", "\\\\", "xx", "..", "--", "++", "oo"],
+    ["--//", "--\\\\", "OO", "///..", "\\\\\\o", "||--", "xx..", "++oo"],
+]
+NUM_STYLES = len(COLORS) * len(MARKERS)
 
-# grid lines at minor ticks (i.e., only on log-scale axes), which are lighter than major ones
+# an empty value of `--series` and `--along` (e.g., an option omitted in some runs), which replaces
+# a missing value to be comparable, and its default display name
+EMPTY = ""
+EMPTY_NAME = "none"
+
+# a key of loaded labels for positions of series in the label file (`load_labels`), which is
+# never a key loaded from the file (a tuple) so as not to be overwritten by it
+SERIES_POSITIONS = ("series", "positions")
+
+# the width of hatches in the colors (i.e., the second round of styles) relative to
+# `hatch.linewidth`, which are thicker to be as visible as black ones
+COLORED_HATCH_WIDTH_RATIO = 1.5
+
+# grid lines at minor ticks (i.e., on log-scale axes and linear y-axes), which are lighter than
+# major ones
 # (the line width is relative to that of major ones)
 MINOR_GRID_WIDTH_RATIO = 0.75
 MINOR_GRID_ALPHA = 0.25
@@ -207,6 +300,16 @@ MINOR_GRID_ALPHA = 0.25
 ANNOTATION_FONTSIZE_RATIO = 0.75
 ANNOTATION_OFFSET_RATIO = 0.25
 ANNOTATION_MARGIN = 0.08
+
+# candidates of directions and distances (relative to the above offset) of annotations from their
+# points in order of priority (see `place_annotations`)
+ANNOTATION_DIRECTIONS = ((1, 1), (-1, 1), (1, -1), (-1, -1), (0, 1), (0, -1), (1, 0), (-1, 0))
+ANNOTATION_DISTANCES = (0.5, 1.0, 2.0, 4.0, 6.0)
+
+# the minimum distance of annotations connected with their points by lines, and the width of the
+# lines relative to `lines.linewidth`
+ANNOTATION_CONNECTED_DISTANCE = 2.0
+ANNOTATION_LINE_WIDTH_RATIO = 0.4
 
 # the width of error bars relative to `lines.linewidth`
 ERRORBAR_WIDTH_RATIO = 0.6
@@ -222,22 +325,72 @@ MAX_TIMELINE_MARKERS = 6
 # minor ticks are omitted (e.g., timelines)
 MAX_MINOR_XTICKS = 4
 
+# the maximum number of powers of 10 on a log10-scale y-axis, up to which minor ticks are drawn
+# even if labels of some powers are skipped (the skipped powers also become minor ticks)
+MAX_MINOR_LOG_YTICKS = 9
+
+# the range of ticks labeled with plain numbers (e.g., 0.5, 1, and 2) on narrow log10-scale axes,
+# out of which all the labels are written in scientific notation
+PLAIN_LOG_TICK_RANGE = (0.001, 1000)
+
+# the maximum number of labels at multiples of powers of 10 on narrow log10-scale axes, above which
+# they are thinned out at regular intervals (the others become minor ticks)
+MAX_LOG_TICKS = 5
+
+# the drawing order (`zorder`) of lines with markers, which are drawn over the frames of axes (2.5)
+# and under annotations (3), and its increment for each series
+LINE_ZORDER = 2.6
+LINE_ZORDER_STEP = 0.001
+
 # reference lines of `--vline` and `--hline` (the width is relative to `lines.linewidth`), which
-# are drawn over bars and under lines (`zorder` of bars and lines is 1 and 2, respectively)
+# are drawn over bars (`zorder` is 1) and under lines (see `LINE_ZORDER`)
 REFERENCE_LINE_WIDTH_RATIO = 0.6
 REFERENCE_LINE_COLOR = "0.4"
 REFERENCE_LINE_STYLE = "--"
 REFERENCE_LINE_ZORDER = 1.5
+
+# horizontal reference lines in bar charts, which cross fills and hatches of bars and thus have
+# white edges to be distinguished from them (the widths are relative to `lines.linewidth`)
+BAR_REFERENCE_LINE_WIDTH_RATIO = 0.75
+BAR_REFERENCE_LINE_EDGED_WIDTH_RATIO = 1.875  # including edges on both sides
+BAR_REFERENCE_LINE_COLOR = "black"
+BAR_REFERENCE_LINE_STYLE = (0, (4, 1.5))
 
 # statistics of aggregated results divided by baselines of `--normalize`
 RELATIVE_STATS = ["y", "mean", "median", "std", "min", "max"]
 
 # the ratio of COLORS in filling bars and boxes (the rest is white) to lighten them
 FILL_RATIO = 0.8
-FILL_COLORS = [
-    mcolors.to_hex([FILL_RATIO * c + (1 - FILL_RATIO) for c in mcolors.to_rgb(color)])
-    for color in COLORS
+
+# the ratio of COLORS in filling markers (the rest is white), which are lighter than their edges and
+# lines so that their shapes are visible even on lines
+MARKER_FILL_RATIO = 0.7
+
+# segments of stacked bars (`--stack`): the prefix of their columns in aggregated results, the name
+# of the rest in the columns, the ratio of COLORS in filling the second segment (that of each
+# following one is halved), and the color of their legend handles
+STACK_PREFIX = "stack:"
+STACK_REST = f"{STACK_PREFIX}(rest)"
+STACK_FILL_RATIO = 0.55
+STACK_LEGEND_COLOR = "0.5"
+
+# the relative tolerance for regarding the rest of stacked bars as zero (i.e., rounding errors)
+STACK_TOLERANCE = 1e-6
+
+# styles of variants in a group of series (`--ablation`): the ratio of COLORS in filling markers,
+# bars, and boxes (the rest is white), line styles, and hatches; the first one is for the last
+# variant in the group, which is the most emphasized, and the others follow from the first variant
+VARIANT_STYLES = [
+    (0.7, "-", ""),
+    (0.0, ":", "."),
+    (0.3, "--", "/"),
+    (0.0, "--", "/"),
+    (0.3, ":", "."),
 ]
+
+# the density of hatches in `VARIANT_STYLES` (i.e., the number of repeated characters), which is
+# lower in slides because their bars and boxes are larger while intervals of hatches are fixed
+VARIANT_HATCH_DENSITIES = {"svg": 3, "pdf": 5}
 
 # serif fonts for papers in the order of preference (the first available one is used)
 # - Linux Libertine O: the body font of ACM formats (e.g., PACMMOD and sigconf) under SIL OFL
@@ -285,16 +438,27 @@ PAPER_STYLE = {
     "ytick.major.width": 0.6,
     "xtick.minor.width": 0.4,
     "ytick.minor.width": 0.4,
-    "lines.linewidth": 1.0,
+    "lines.linewidth": 0.8,  # thinner than edges of markers to make the markers stand out
     "lines.markersize": 4,
+    "lines.markeredgewidth": 1.0,
     "grid.linewidth": 0.4,
-    "patch.linewidth": 0.5,  # edges of bars, boxes, and their legend handles
-    "boxplot.boxprops.linewidth": 0.5,
+    "patch.linewidth": 0.75,  # edges of bars, boxes, and their legend handles
+    "boxplot.boxprops.linewidth": 0.75,
     "boxplot.whiskerprops.linewidth": 0.5,
     "boxplot.capprops.linewidth": 0.5,
     "boxplot.medianprops.linewidth": 0.8,
     "errorbar.capsize": 1.5,
     "hatch.linewidth": 0.5,
+    # narrow gaps among axes, tick labels, and axis labels to enlarge axes
+    "xtick.major.size": 2.5,
+    "xtick.minor.size": 1.5,
+    "xtick.major.pad": 1.5,
+    "xtick.minor.pad": 1.5,
+    "ytick.major.size": 2.5,
+    "ytick.minor.size": 1.5,
+    "ytick.major.pad": 1.5,
+    "ytick.minor.pad": 1.5,
+    "axes.labelpad": 1.5,
     "savefig.bbox": "tight",  # crop margins (labels outside axes enlarge figures)
     "savefig.pad_inches": 0.01,
 }
@@ -320,21 +484,29 @@ SLIDE_STYLE = {
     "ytick.major.width": 1.2,
     "xtick.minor.width": 0.8,
     "ytick.minor.width": 0.8,
-    "xtick.major.size": 6.0,
-    "ytick.major.size": 6.0,
-    "xtick.minor.size": 3.5,
-    "ytick.minor.size": 3.5,
-    "lines.linewidth": 2.0,
+    "lines.linewidth": 1.6,
     "lines.markersize": 9,
-    "lines.markeredgewidth": 2.0,  # the same as lines
+    "lines.markeredgewidth": 2.0,
     "grid.linewidth": 0.8,
-    "patch.linewidth": 1.0,
-    "boxplot.boxprops.linewidth": 1.0,
+    "patch.linewidth": 1.5,
+    "boxplot.boxprops.linewidth": 1.5,
     "boxplot.whiskerprops.linewidth": 1.0,
     "boxplot.capprops.linewidth": 1.0,
     "boxplot.medianprops.linewidth": 2.0,
     "errorbar.capsize": 4.0,
     "hatch.linewidth": 1.0,
+    # narrow gaps among axes, tick labels, and axis labels to enlarge axes
+    "xtick.major.size": 4.5,
+    "xtick.minor.size": 2.5,
+    "xtick.major.pad": 2.5,
+    "xtick.minor.pad": 2.5,
+    "ytick.major.size": 4.5,
+    "ytick.minor.size": 2.5,
+    "ytick.major.pad": 2.5,
+    "ytick.minor.pad": 2.5,
+    "axes.labelpad": 1.5,
+    "figure.constrained_layout.w_pad": 0.015,
+    "figure.constrained_layout.h_pad": 0.015,
     "figure.constrained_layout.use": True,  # fit labels and legends into the figure size
     "savefig.bbox": "standard",  # keep the figure size to align figures in slides
     "savefig.pad_inches": 0.01,  # margins of legends output alone (cropped to them)
@@ -472,7 +644,7 @@ class Metric:
     default_op: str = "Total"  # an operation used if `-y` omits it
     op_hint: str = "OP"  # operations shown in the help (e.g., `Used|Allocated`)
     labels: Mapping[str | None, str] = field(default_factory=dict)  # axis labels for operations
-    zero_if_missing: bool = False  # regard missing values as zero with `--along`
+    zero_if_missing: bool = False  # regard missing values as zero with `--along` and `--stack`
 
     def __post_init__(self) -> None:
         if self.unit not in UNITS:
@@ -512,6 +684,8 @@ class Split:
     latency_pattern: str  # a regular expression of the `metric` column for latency
     kinds: tuple[str, ...]  # supported plot types
     source: str  # an API of cpp-benchmark to output the results
+    memory: str | None = None  # a value in the `metric` column for memory usage if any
+    memory_source: str | None = None  # an API of cpp-benchmark to output memory usage
 
 
 # results split by intervals (`-x time`) or phases (`-x phase`)
@@ -522,6 +696,8 @@ SPLITS = {
         r"LatencyTimeline\((.*)\)",
         ("line",),
         "Builder::SetTimelineInterval",
+        "MemoryTimeline",
+        "Builder::SetMemoryBaseline",
     ),
     PHASE: Split(
         "results of each phase",
@@ -547,11 +723,12 @@ class Profile:
     series: str = "impl"  # the default of `--series`
     axis_labels: Mapping[str, str] = field(default_factory=dict)  # axis labels of columns
     metrics: Sequence[Metric] = ()  # metrics in addition to throughput and latency
+    op_labels: Mapping[str, str] = field(default_factory=dict)  # display names of operations
 
     def __post_init__(self) -> None:
         keys = [m.key for m in self.all_metrics()]
-        if len(set(keys)) != len(keys) or LATENCY.lower() in keys:
-            raise ValueError(f"metrics have duplicate names: {keys} (and latency)")
+        if len(set(keys)) != len(keys) or {LATENCY.lower(), RSS.lower()} & set(keys):
+            raise ValueError(f"metrics have duplicate names: {keys} (and latency/rss)")
         counts = [len(prefix) for prefix in self.column_prefixes]
         if len(set(counts)) != len(counts) or 0 in counts:
             raise ValueError("layouts of prepended columns must differ in the number of columns")
@@ -570,7 +747,7 @@ class MetricSpec:
     stat: str | None  # a value in the `stat` column (None for latency distribution)
     unit: str  # a key of UNITS
     label: str  # a default axis label without units
-    zero_if_missing: bool = False  # regard missing values as zero with `--along`
+    zero_if_missing: bool = False  # regard missing values as zero with `--along` and `--stack`
     split: str | None = None  # a pseudo column of split results (`time` or `phase`)
 
 
@@ -594,7 +771,7 @@ def metric_help(
         "latency[:OP]:QUANTILE",
         "latency[:OP] (with -x percentile or --kind box)",
     ]
-    choices = [simple[0], *latency, *simple[1:]]
+    choices = [simple[0], *latency, f"{RSS.lower()} (with -x {TIME})", *simple[1:]]
     defaults = "".join(
         f", {m.default_op} for {m.key}" for m in profile.all_metrics() if m.default_op != "Total"
     )
@@ -654,7 +831,7 @@ def parse_metric_spec(
             op,
             metric.stat,
             metric.unit,
-            metric.label(op),
+            metric.label(op if op in metric.labels else profile.op_labels.get(op, op)),
             metric.zero_if_missing,
             x if split is not None else None,
         )
@@ -687,10 +864,18 @@ def parse_metric_spec(
                 "specify a percentile (e.g., latency:0.99), use -x percentile, or use --kind box"
             )
         op = resolve_op(op, "Total")
-        label = latency_label(op, quantile)
+        label = latency_label(profile.op_labels.get(op, op), quantile)
         return MetricSpec(LATENCY, op, quantile, "time", label, split=x if split else None)
 
-    names = [*metrics, LATENCY.lower()]
+    if name == RSS.lower():
+        if split is None or split.memory is None:
+            raise ValueError(f"{name} in {option} requires -x {TIME}")
+        if parts:
+            raise ValueError(f"do not specify an operation or a stat in {option}: {spec}")
+        op = resolve_op(None, RSS)
+        return MetricSpec(RSS, op, None, "bytes", "Memory usage", split=x)
+
+    names = [*metrics, LATENCY.lower(), RSS.lower()]
     raise ValueError(f"unknown metric in {option}: {name} (use {or_list(names)})")
 
 
@@ -740,6 +925,8 @@ def parse_box_quantiles(
         raise argparse.ArgumentTypeError(f"invalid quantiles: {text}") from e
     if len(quantiles) != 5 or quantiles != sorted(quantiles):
         raise argparse.ArgumentTypeError("specify five quantiles in ascending order")
+    if not all(0.0 <= q <= 1.0 for q in quantiles):
+        raise argparse.ArgumentTypeError(f"quantiles must be in [0, 1]: {text}")
     return quantiles
 
 
@@ -804,6 +991,8 @@ def parse_length(
     if not match:
         raise ValueError(f"invalid length: {text}")
     value, unit = float(match.group(1)), match.group(2) or "in"
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"a length must be positive: {text}")
     return value / {"in": 1.0, "mm": 25.4, "cm": 2.54, "pt": 72.27}[unit]
 
 
@@ -857,6 +1046,53 @@ def column_names(
     raise ValueError(f"cannot detect columns from {count} columns; use --columns")
 
 
+def resolve_input(
+    path: Path,
+) -> Path:
+    """Return a path of an input file, which may be compressed (`.zst`) or not.
+
+    If there is no such file, the other one is used, so that figures can be output by the same
+    path during and after measurement by cpp-benchmark-measure.
+    """
+    if path.exists():
+        return path
+    if path.suffix == COMPRESSED_SUFFIX:
+        other = path.with_suffix("")
+    else:
+        other = path.with_name(path.name + COMPRESSED_SUFFIX)
+    return other if other.exists() else path
+
+
+def read_log(
+    path: Path,
+) -> bytes:
+    """Read a log of measurement, which may be compressed (empty if there is no log)."""
+    compressed = path.with_name(path.name + COMPRESSED_SUFFIX)
+    if path.exists() and (path.stat().st_size > 0 or not compressed.exists()):
+        return path.read_bytes()
+    if not compressed.exists():
+        return b""
+    try:
+        with zstd.open(compressed, "rb") as f:
+            return f.read()
+    except (EOFError, zstd.ZstdError) as e:
+        raise ValueError(f"cannot decompress {compressed}: {e}") from e
+
+
+def read_rows(
+    path: Path,
+) -> pd.DataFrame:
+    """Read rows of a CSV file as texts without regarding the first one as a header."""
+    path = resolve_input(path)
+    if path.suffix != COMPRESSED_SUFFIX:
+        return pd.read_csv(path, header=None, dtype=str)
+    try:
+        with zstd.open(path, "rb") as f:
+            return pd.read_csv(f, header=None, dtype=str)
+    except (EOFError, zstd.ZstdError) as e:
+        raise ValueError(f"cannot decompress {path}: {e}") from e
+
+
 def load_results(
     paths: list[Path],
     columns: list[str] | None,
@@ -869,7 +1105,7 @@ def load_results(
     """
     frames = []
     for path in paths:
-        df = pd.read_csv(path, header=None, dtype=str)
+        df = read_rows(path)
         header = None
         if len(df) > 0 and df.iloc[0, -len(CORE_COLUMNS) :].tolist() == CORE_COLUMNS:
             header = df.iloc[0].tolist()
@@ -943,6 +1179,7 @@ def select_split(
     """Select rows of split results with intervals or phases in the pseudo column."""
     assert y.split is not None
     split = SPLITS[y.split]
+    source = split.source
     if y.split in df.columns:
         raise ValueError(f"a column '{y.split}' conflicts with the pseudo column for {split.name}")
     if y.metric == LATENCY:
@@ -951,6 +1188,9 @@ def select_split(
         )
         mask = np.isclose(quantiles.fillna(-1.0), float(y.stat))
         name = f"{LATENCY} at the {y.stat} quantile"
+    elif y.metric == RSS:
+        mask = (df["metric"] == split.memory).to_numpy()
+        name, source = "memory usage", split.memory_source
     else:
         mask = (df["metric"] == split.throughput).to_numpy()
         name = y.metric
@@ -959,8 +1199,7 @@ def select_split(
     df = df[mask]
     if df.empty:
         raise ValueError(
-            f"no {split.name} of {name} with op={y.op or 'any'} (measure them with "
-            f"`{split.source}`)"
+            f"no {split.name} of {name} with op={y.op or 'any'} (measure them with `{source}`)"
         )
     df = df.assign(**{y.split: pd.to_numeric(df["stat"], errors="coerce")})
     return df.drop(columns=[c for c in METRIC_COLUMNS if c != OP or y.op is not None])
@@ -1139,14 +1378,50 @@ def aggregate(
     df: pd.DataFrame,
     keys: list[str],
     method: str,
-    dropna: bool = True,
 ) -> pd.DataFrame:
-    """Aggregate repeated results, dropping those with empty keys unless `dropna` is False."""
-    grouped = df.groupby(keys, sort=False, dropna=dropna)["value"]
+    """Aggregate repeated results, keeping those with empty keys (e.g., options omitted)."""
+    grouped = df.groupby(keys, sort=False, dropna=False)["value"]
     result = grouped.agg(["mean", "median", "std", "min", "max", "count"]).reset_index()
     result["y"] = result[method]
-    result["std"] = result["std"].fillna(0.0)
+    result["std"] = result["std"].fillna(0.0)  # for error bars (see `undefined_std`)
     return result
+
+
+def drop_empty_x(
+    data: pd.DataFrame,
+    args: argparse.Namespace,
+) -> pd.DataFrame:
+    """Drop results with empty x values, which have no positions on the axis, with a note.
+
+    Those selected as baselines (`--series-hline` and `--normalize`) are not reported, and those of
+    `--series-hline` are kept to be drawn as horizontal lines.
+    """
+    mask = data[args.x].isna()
+    if not mask.any():
+        return data
+    for base in (args.series_hline, args.normalize):
+        col, _, values = parse_condition(base or "") or ("", "", [])
+        if col == args.x and "" in values:
+            return data if base == args.series_hline else data[~mask]
+    if mask.all():
+        raise ValueError(f"all the results have empty values of -x {args.x}")
+    print(
+        f"NOTE: results with empty values of '{args.x}' are not drawn in {args.output} (draw them "
+        f"by --series-hline {args.x}= or exclude them by --where {args.x}!=)",
+        file=sys.stderr,
+    )
+    return data[~mask]
+
+
+def fill_empty(
+    data: pd.DataFrame,
+    col: str,
+) -> pd.DataFrame:
+    """Replace empty values of a key column with `EMPTY` to draw them as one of the values."""
+    mask = data[col].isna()
+    if not mask.any():
+        return data
+    return data.assign(**{col: data[col].astype(object).mask(mask, EMPTY)})
 
 
 def filter_data(
@@ -1199,6 +1474,63 @@ def normalize(
     return data.drop(columns="_base")
 
 
+def add_stack(
+    data: pd.DataFrame,
+    df: pd.DataFrame,
+    y: MetricSpec,
+    keys: list[str],
+    args: argparse.Namespace,
+) -> pd.DataFrame:
+    """Add ratios of `--stack` operations to the metric of `-y`, and that of the rest if any.
+
+    Operations are parts of the metric of `-y` (e.g., `Used` in `memory:Allocated`), so the sum of
+    them must not exceed it.
+    """
+    total = data["y"]
+    if (total < 0).any():
+        raise ValueError("--stack does not support negative values")
+    rest = total.copy()
+    for op in args.stack:
+        filtered = filter_data(df, replace(y, op=op), keys, args)
+        part = aggregate(filtered, keys, args.agg)[[*keys, "y"]]
+        values = data[keys].merge(part, on=keys, how="left")["y"].set_axis(data.index)
+        if y.zero_if_missing:
+            values = values.fillna(0.0)
+        if values.isna().any():
+            missing = data.loc[values.isna(), keys].to_string(index=False)
+            raise ValueError(f"no results of --stack {op} for:\n{missing}")
+        if (values < 0).any():
+            raise ValueError("--stack does not support negative values")
+        data[STACK_PREFIX + op] = (values / total).fillna(0.0)
+        rest -= values
+    if (rest < -STACK_TOLERANCE * total).any():
+        raise ValueError(
+            f"the sum of --stack {','.join(args.stack)} exceeds {args.y} (they must be its parts)"
+        )
+    if (rest > STACK_TOLERANCE * total).any():
+        data[STACK_REST] = (rest.clip(lower=0.0) / total).fillna(0.0)
+    return data
+
+
+def stack_columns(
+    data: pd.DataFrame,
+) -> list[str]:
+    """Return columns of segments of stacked bars from the bottom (empty without `--stack`)."""
+    return [c for c in data.columns if str(c).startswith(STACK_PREFIX)]
+
+
+def stack_names(
+    cols: list[str],
+    names: dict[Any, str],
+    args: argparse.Namespace,
+) -> list[str]:
+    """Return display names of segments of stacked bars."""
+    return [
+        args.stack_rest if c == STACK_REST else display_name(c.removeprefix(STACK_PREFIX), names)
+        for c in cols
+    ]
+
+
 def reference_values(
     df: pd.DataFrame,
     values: list[str] | None,
@@ -1248,24 +1580,57 @@ def split_series_baselines(
 ################################################################################
 
 
+@dataclass(frozen=True)
+class SeriesStyle:
+    """Positions of a series in the label file, which choose its style.
+
+    `group` is the position of its group (i.e., an entry at the top level of `series`, which is a
+    series or a group of series), and chooses its color and marker. It also chooses filling of the
+    marker, a line style, and a hatch unless `variant` is given. `variant` is the position in the
+    group for ablation studies (`--ablation`), and chooses them from `VARIANT_STYLES` instead.
+    """
+
+    group: int
+    variant: int | None = None
+
+
 def order_series(
     values: list[Any],
-    labels: dict[Any, str],
-) -> tuple[list[Any], list[int]]:
+    labels: dict[str, dict[Any, Any]],
+    ablation: bool,
+) -> tuple[list[Any], list[SeriesStyle]]:
     """Order series by the label file first and then by appearance (numbers in ascending order).
 
+    An empty value (e.g., an option omitted) is the last one unless it is in the label file.
     Styles are assigned by positions in the label file so that each series has the same
-    style among figures even if some series are absent. Series not in the file follow them,
-    but start from the first style if none are in the file (e.g., `--series page_size`).
+    style among figures even if some series are absent. Series not in the file follow them as
+    groups of their own, but start from the first style if none are in the file (e.g.,
+    `--series page_size`).
     """
-    keys = [format_value(key) for key in labels]
-    ordered = [v for key in keys for v in values if format_value(v) == key]
-    others = [v for v in values if v not in ordered]
+    positions = labels.get(SERIES_POSITIONS, {})
+    ordered = [v for key in positions for v in values if format_value(v) == key]
+    others = [v for v in values if v not in ordered and v != EMPTY]
     if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
         others.sort()
-    offset = len(keys) if ordered else 0
-    styles = [keys.index(format_value(v)) for v in ordered]
-    styles += list(range(offset, offset + len(others)))
+    others += [v for v in values if v not in ordered and v == EMPTY]
+    styles = []
+    drawn: dict[int, Any] = {}
+    for v in ordered:
+        group, variant = positions[format_value(v)]
+        if not ablation and group in drawn:
+            raise ValueError(
+                f"series '{drawn[group]}' and '{v}' in the same group of --labels have the same "
+                "style (use --ablation to compare variants in groups)"
+            )
+        if ablation and variant >= len(VARIANT_STYLES):
+            raise ValueError(
+                f"series '{v}' has no style because --ablation supports up to "
+                f"{len(VARIANT_STYLES)} series in each group of --labels"
+            )
+        drawn[group] = v
+        styles.append(SeriesStyle(group, variant if ablation else None))
+    offset = max((g for g, _ in positions.values()), default=-1) + 1 if ordered else 0
+    styles += [SeriesStyle(offset + i, 0 if ablation else None) for i in range(len(others))]
     return ordered + others, styles
 
 
@@ -1274,37 +1639,172 @@ def order_x_values(
     x: str,
     conditions: list[str],
 ) -> list[Any]:
-    """Order x values in ascending order, but operations as listed by `--where op=...`.
+    """Order values of `-x` or `--along`.
 
-    Operations not listed (i.e., without `--where op=...`) follow in order of appearance in
-    the input files.
+    Numbers are in ascending order. Operations and texts are in the order listed by `--where`
+    (e.g., `dataset=uniform,imdb`). Operations not listed follow in order of appearance in the
+    input files, and texts not listed follow in ascending order, where numbers in them precede the
+    others (e.g., `4`, `16`, and `max`). An empty value of `--along` is the last one unless listed.
     """
+    if x != OP and not any(isinstance(v, str) and v != EMPTY for v in values):
+        return sorted(v for v in values if v != EMPTY) + [v for v in values if v == EMPTY]
+    parsed = [parse_condition(c) for c in conditions]
+    listed = [v for c in parsed if c is not None and c[:2] == (x, "=") for v in c[2]]
+    names = {format_value(v): v for v in values}
+    ordered = [names[v] for v in dict.fromkeys(listed) if v in names]
+    others = [v for v in values if v not in ordered]
     if x != OP:
-        return sorted(values)
-    listed = [v for c in conditions if c.startswith(f"{OP}=") for v in c[len(OP) + 1 :].split(",")]
-    ordered = [v for v in dict.fromkeys(listed) if v in values]
-    return ordered + [v for v in values if v not in ordered]
+        others.sort(key=text_order)
+    return ordered + others
+
+
+def text_order(
+    value: Any,
+) -> tuple[int, float, str]:
+    """Return a key to sort texts in order of numbers, the others, and an empty value."""
+    text = format_value(value)
+    if text == EMPTY:
+        return 2, 0.0, text
+    if is_number(text) and not math.isnan(float(text)):
+        return 0, float(text), text
+    return 1, 0.0, text
 
 
 def display_name(
     value: Any,
     names: dict[Any, str],
 ) -> str:
-    """Return a display name of a series value."""
-    return names.get(value, names.get(format_value(value), format_value(value)))
+    """Return a display name of a value (`EMPTY_NAME` for empty ones without names)."""
+    text = format_value(value)
+    return names.get(value, names.get(text, text)) or EMPTY_NAME
+
+
+def value_names(
+    labels: dict[str, dict[Any, Any]],
+    col: str,
+) -> dict[Any, str]:
+    """Return display names of values of a column on `-x` or `--along`."""
+    names = labels["series"] if col == OP else {}
+    return {**names, **labels.get("values", {}).get(col, {})}
+
+
+def style_round(
+    style: int,
+) -> tuple[int, int]:
+    """Return the round of a style and its index in `COLORS`."""
+    return divmod(style % NUM_STYLES, len(COLORS))
+
+
+def lighten(
+    color: str,
+    ratio: float,
+) -> str:
+    """Mix a color with white, where `ratio` is that of the color."""
+    return mcolors.to_hex([ratio * c + (1 - ratio) for c in mcolors.to_rgb(color)])
+
+
+def patch_style(
+    style: SeriesStyle,
+    fmt: str,
+) -> dict[str, Any]:
+    """Return properties of bars and boxes with a given style.
+
+    Those in the first round of colors are filled with the colors and hatched in black, and
+    those in the second round are white and hatched in the colors. Variants of ablation studies
+    have edges and hatches in the colors of their groups, so that white ones also show them. `fmt`
+    is the format of the output file, which chooses the density of hatches of the variants.
+    """
+    r, k = style_round(style.group)
+    if style.variant is not None:
+        ratio, _, hatch = VARIANT_STYLES[style.variant]
+        return {
+            "facecolor": lighten(COLORS[k], ratio),
+            "edgecolor": COLORS[k],
+            "hatch": hatch * VARIANT_HATCH_DENSITIES[fmt],
+            "hatchcolor": COLORS[k],
+            "hatch_linewidth": plt.rcParams["hatch.linewidth"],
+        }
+    if r == 0:
+        return {
+            "facecolor": lighten(COLORS[k], FILL_RATIO),
+            "edgecolor": "black",
+            "hatch": HATCHES[r][k],
+            "hatchcolor": "black",
+            "hatch_linewidth": plt.rcParams["hatch.linewidth"],
+        }
+    return {
+        "facecolor": "white",
+        "edgecolor": "black",
+        "hatch": HATCHES[r][k],
+        "hatchcolor": COLORS[k],
+        "hatch_linewidth": COLORED_HATCH_WIDTH_RATIO * plt.rcParams["hatch.linewidth"],
+    }
 
 
 def make_patch(
-    style: int,
+    style: SeriesStyle,
     label: str,
+    fmt: str,
 ) -> Patch:
     """Create a legend handle for bars and boxes."""
-    return Patch(
-        facecolor=FILL_COLORS[style % len(FILL_COLORS)],
-        hatch=HATCHES[style % len(HATCHES)],
-        edgecolor="black",
-        label=label,  # the edge width is given by `patch.linewidth`
-    )
+    # the edge width is given by `patch.linewidth`
+    return Patch(**patch_style(style, fmt), label=label)
+
+
+def segment_style(
+    base: dict[str, Any],
+    color: str,
+    index: int,
+    is_rest: bool,
+) -> dict[str, Any]:
+    """Return properties of a segment of stacked bars from those of its series (`base`).
+
+    All the segments have the hatch of the series to show it. The first one is the same as bars
+    without `--stack`, and the others have lighter fillings fixed by their positions, so that they
+    are the same among figures. The rest is white, and has no hatches if the series is also white
+    because they cannot be distinguished.
+    """
+    if is_rest:
+        is_white = mcolors.same_color(base["facecolor"], "white")
+        return {**base, "facecolor": "white", "hatch": "" if is_white else base.get("hatch", "")}
+    if index == 0:
+        return base
+    return {**base, "facecolor": lighten(color, STACK_FILL_RATIO / 2 ** (index - 1))}
+
+
+def stack_styles(
+    cols: list[str],
+    style: SeriesStyle | None,
+    fmt: str,
+) -> list[dict[str, Any]]:
+    """Return properties of segments of stacked bars in a series from the bottom.
+
+    If `style` is None (i.e., without `--series` and competitors on the x-axis), segments have
+    different colors and hatches as if they were series, except for the white rest.
+    """
+    if style is None:
+        bases = [patch_style(SeriesStyle(i, None), fmt) for i in range(len(cols))]
+        white = {"facecolor": "white", "hatch": ""}
+        return [b | white if c == STACK_REST else b for b, c in zip(bases, cols, strict=True)]
+    base, color = patch_style(style, fmt), COLORS[style_round(style.group)[1]]
+    return [segment_style(base, color, i, c == STACK_REST) for i, c in enumerate(cols)]
+
+
+def make_stack_patches(
+    cols: list[str],
+    names: list[str],
+    is_shared: bool,
+    fmt: str,
+) -> list[Patch]:
+    """Create legend handles for segments of stacked bars, which are gray if shared by series."""
+    if is_shared:
+        base = {"facecolor": lighten(STACK_LEGEND_COLOR, FILL_RATIO), "edgecolor": "black"}
+        styles = [
+            segment_style(base, STACK_LEGEND_COLOR, i, c == STACK_REST) for i, c in enumerate(cols)
+        ]
+    else:
+        styles = stack_styles(cols, None, fmt)
+    return [Patch(**style, label=name) for style, name in zip(styles, names, strict=True)]
 
 
 def box_stats(
@@ -1332,8 +1832,12 @@ def new_figure(
     plt.rcParams.update(style)
     if args.font_size is not None:
         plt.rcParams.update(scaled_font_sizes(style, args.font_size))
-    width = parse_length(args.width or DEFAULT_WIDTHS[args.format])
-    aspect = args.aspect or DEFAULT_ASPECTS[args.format]
+    if args.width:
+        width, aspect = args.width, DEFAULT_ASPECTS[args.format]
+    else:
+        width, aspect = ROW_SIZES[args.format][args.per_row]
+    width = parse_length(width)
+    aspect = args.aspect or aspect
     height = parse_length(args.height) if args.height else width * aspect
     return plt.subplots(figsize=(width, height))
 
@@ -1356,28 +1860,40 @@ def scaled_font_sizes(
 def assign_series(
     data: pd.DataFrame,
     args: argparse.Namespace,
-    series_labels: dict[Any, str],
-) -> tuple[pd.DataFrame, str, list[Any], list[int]]:
+    labels: dict[str, dict[Any, Any]],
+) -> tuple[pd.DataFrame, str, list[Any], list[SeriesStyle]]:
     """Return data with a series column, the column name, and ordered series with styles."""
     if args.series is None:
         data = data.assign(_series="")
         series_col = "_series"
     else:
         series_col = args.series
-    series_values, style_ids = order_series(list(data[series_col].unique()), series_labels)
+    values = list(data[series_col].unique())
+    series_values, style_ids = order_series(values, labels, args.ablation)
     return data, series_col, series_values, style_ids
 
 
 def line_style(
-    style: int,
+    style: SeriesStyle,
 ) -> dict[str, Any]:
-    """Return keyword arguments of `errorbar` for lines with a given style."""
-    color = COLORS[style % len(COLORS)]
+    """Return keyword arguments of `errorbar` for lines with a given style.
+
+    Those in the second round of colors differ from those with the same colors in the first
+    round also in filling of markers and line styles, which are shifted by one. Variants of
+    ablation studies share the color and the marker of their group.
+    """
+    r, k = style_round(style.group)
+    if style.variant is not None:
+        ratio, linestyle, _ = VARIANT_STYLES[style.variant]
+    else:
+        shifted = k + r
+        ratio = 0.0 if shifted % 2 else MARKER_FILL_RATIO
+        linestyle = LINESTYLES[shifted % len(LINESTYLES)]
     return {
-        "color": color,
-        "marker": MARKERS[style % len(MARKERS)],
-        "linestyle": LINESTYLES[style % len(LINESTYLES)],
-        "markerfacecolor": "white" if style % 2 else color,  # hide lines in hollow markers
+        "color": COLORS[k],
+        "marker": MARKERS[r][k],
+        "linestyle": linestyle,
+        "markerfacecolor": lighten(COLORS[k], ratio),  # white ones also hide lines in them
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
     }
 
@@ -1437,8 +1953,13 @@ def draw_reference_lines(
     ax: Any,
     xs: list[float],
     ys: list[float],
+    kind: str,
 ) -> None:
-    """Draw vertical and horizontal reference lines at positions on the axes."""
+    """Draw vertical and horizontal reference lines at positions on the axes.
+
+    Horizontal lines in bar charts are emphasized because they cross bars. The others are drawn
+    under lines and boxes or are vertical, and thus are kept inconspicuous.
+    """
     style = {
         "color": REFERENCE_LINE_COLOR,
         "linestyle": REFERENCE_LINE_STYLE,
@@ -1447,14 +1968,31 @@ def draw_reference_lines(
     }
     for x in xs:
         ax.axvline(x, **style)
+    if kind != "bar":
+        for y in ys:
+            ax.axhline(y, **style)
+        return
+    width = plt.rcParams["lines.linewidth"]
     for y in ys:
-        ax.axhline(y, **style)
+        ax.axhline(
+            y,
+            color="white",
+            linewidth=BAR_REFERENCE_LINE_EDGED_WIDTH_RATIO * width,
+            zorder=REFERENCE_LINE_ZORDER,
+        )
+        ax.axhline(
+            y,
+            color=BAR_REFERENCE_LINE_COLOR,
+            linestyle=BAR_REFERENCE_LINE_STYLE,
+            linewidth=BAR_REFERENCE_LINE_WIDTH_RATIO * width,
+            zorder=REFERENCE_LINE_ZORDER,  # over the white line added before
+        )
 
 
 def draw_series_hline(
     ax: Any,
     baseline: pd.DataFrame,
-    style: int,
+    style: SeriesStyle,
     args: argparse.Namespace,
 ) -> None:
     """Draw a horizontal line of a series at its baseline (`--series-hline`).
@@ -1467,12 +2005,45 @@ def draw_series_hline(
             f"a series requires a baseline of --series-hline {args.series_hline} "
             f"(found {len(baseline)})"
         )
+    line = line_style(style)
     ax.axhline(
         baseline["y"].iloc[0],
-        color=COLORS[style % len(COLORS)],
-        linestyle=LINESTYLES[style % len(LINESTYLES)],
+        color=line["color"],
+        linestyle=line["linestyle"],
         zorder=REFERENCE_LINE_ZORDER,
     )
+
+
+def raise_lines(
+    ax: Any,
+) -> None:
+    """Draw lines with markers over the frame of axes without clipping markers on its edges.
+
+    This must be called after limits of the axes are fixed. If a line has points outside of the
+    limits (e.g., by `--ymax`), the line is still clipped and only markers inside of the limits are
+    drawn over the frame. Error bars are always clipped.
+    """
+    (x_low, x_high), (y_low, y_high) = sorted(ax.get_xlim()), sorted(ax.get_ylim())
+    containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+    for i, container in enumerate(containers):
+        line = container.lines[0]
+        if line is None:
+            continue  # error bars of bars
+        zorder = LINE_ZORDER + i * LINE_ZORDER_STEP
+        for artist in container.get_children():
+            artist.set_zorder(zorder)
+        zorder += LINE_ZORDER_STEP / 2  # over error bars of the same series
+        line.set_zorder(zorder)
+        x, y = (np.asarray(v, dtype=float) for v in line.get_data())
+        inside = (x_low <= x) & (x <= x_high) & (y_low <= y) & (y <= y_high)
+        if inside.all():
+            line.set_clip_on(False)
+            continue
+        markers = Line2D(x, np.where(inside, y, np.nan))
+        markers.update_from(line)
+        markers.set(linestyle="none", markevery=line.get_markevery(), label="_nolegend_")
+        markers.set(zorder=zorder, clip_on=False)
+        ax.add_artist(markers)  # without updating limits
 
 
 def categorical_position(
@@ -1534,15 +2105,29 @@ def set_limits(
     logx: float | None,
     logy: float | None,
     zero_x: bool,
+    zero_y: bool = True,
 ) -> None:
     """Set scales and limits of axes (the minimum is zero for linear axes by default).
 
-    `logx` and `logy` are bases of log-scale axes, or None for linear axes.
+    `logx` and `logy` are bases of log-scale axes, or None for linear axes, whose limits must be
+    positive (e.g., `--ymin 0` is rejected for latency distribution with a default log scale).
+    `zero_x` and `zero_y` fix the minimum of linear axes to zero unless `--xmin` or `--ymin` is
+    given (e.g., `zero_y` is false for negative values of memory usage).
 
     Log-scale axes have labels only at powers of their bases (e.g., 10^0 and 10^1) and
     unlabeled minor ticks (with light grid lines) between them to show log scales; see also
-    `fill_log_ticks` for narrow ranges.
+    `fill_log_ticks` for narrow ranges. Matplotlib skips labels of powers and omits all the minor
+    ticks if the powers exceed the number of ticks estimated from the size of an axis, so minor
+    ticks of log10-scale y-axes are kept by fixing their limit to `MAX_MINOR_LOG_YTICKS`.
     """
+    for name, base, value in (
+        ("--xmin", logx, args.xmin),
+        ("--xmax", logx, args.xmax),
+        ("--ymin", logy, args.ymin),
+        ("--ymax", logy, args.ymax),
+    ):
+        if base is not None and value is not None and value <= 0:
+            raise ValueError(f"{name} must be positive for a log-scale axis: {value:g}")
     if logx is not None:
         ax.set_xscale("log", base=logx)
         ax.xaxis.set_minor_formatter(NullFormatter())
@@ -1554,35 +2139,113 @@ def set_limits(
     if logy is not None:
         ax.set_yscale("log", base=logy)
         ax.yaxis.set_minor_formatter(NullFormatter())
-    elif args.ymin is None:
+        if logy == 10:
+            # include powers of 10, which are removed if they overlap with major ticks
+            ax.yaxis.get_minor_locator().set_params(
+                subs=range(1, 10), numticks=MAX_MINOR_LOG_YTICKS
+            )
+    elif zero_y and args.ymin is None:
         ax.set_ylim(bottom=0)
     if args.ymin is not None or args.ymax is not None:
         ax.set_ylim(args.ymin, args.ymax)
 
 
+def thin_log_ticks(
+    ticks: list[float],
+    preferred: list[float],
+) -> list[float]:
+    """Keep every k-th tick so that at most `MAX_LOG_TICKS` ticks remain.
+
+    Ticks are in ascending order, and the first one of `preferred` ticks is kept if any (e.g.,
+    0.5, 0.7, and 0.9 among 0.4, 0.5, ..., 0.9).
+    """
+    stride = math.ceil(len(ticks) / MAX_LOG_TICKS)
+    offset = ticks.index(preferred[0]) % stride if preferred else 0
+    return ticks[offset::stride]
+
+
+def log_multiples(
+    low: float,
+    high: float,
+    coeffs: Sequence[int] = range(1, 10),
+) -> list[float]:
+    """Return the multiples of powers of 10 in a range in ascending order."""
+    exps = range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1)
+    # parse decimal literals because products have errors (e.g., 3 * 10**-1 > 0.3)
+    ticks = [float(f"{c}e{e}") for e in exps for c in coeffs]
+    return [t for t in ticks if low <= t <= high]
+
+
+def widen_log_range(
+    low: float,
+    high: float,
+    fixed_low: bool,
+    fixed_high: bool,
+) -> tuple[float, float]:
+    """Widen the range of a log10-scale axis to have at least two multiples of powers of 10.
+
+    A range without multiples is widened to those on both sides (e.g., 1.1-1.4 to 1-2), and one
+    with a single multiple is widened to the nearer one (e.g., 1.5-2.8 to 1.5-3). Fixed limits
+    are kept, so the range may still have less than two multiples.
+    """
+    inside = log_multiples(low, high)
+    if len(inside) >= 2:
+        return low, high
+    around = log_multiples(low / 10, high * 10)
+    below = max(t for t in around if t < low)
+    above = min(t for t in around if t > high)
+    if inside and not fixed_low and not fixed_high:
+        fixed_low = above / high <= low / below
+        fixed_high = not fixed_low
+    return low if fixed_low else below, high if fixed_high else above
+
+
 def fill_log_ticks(
-    axis: Any,
+    ax: Any,
+    name: str,
+    args: argparse.Namespace,
 ) -> None:
     """Add ticks at 2 and 5 times powers of 10 if a log10-scale axis has less than two ticks.
 
-    Axes with other bases are left as they are.
+    If the axis (`name` is x or y) still has less than two ticks, those at the other multiples
+    (e.g., 0.6 and 0.7) are also added, and thinned out if they are too many (see
+    `thin_log_ticks`). An axis too narrow even for them is widened (see `widen_log_range`) instead
+    of having finer labels (e.g., 1.1 and 1.2), which look like those of linear axes and
+    exaggerate small differences. Axes with other bases are left as they are.
 
-    Labels are written in scientific notation (e.g., 2×10^0) as matplotlib does for powers.
+    Labels are plain numbers (e.g., 0.5, 1, and 2) if all the ticks are in
+    `PLAIN_LOG_TICK_RANGE`. Otherwise, they are written in scientific notation (e.g., 2×10^4) as
+    matplotlib does for powers.
     """
+    axis = getattr(ax, f"{name}axis")
     if axis.get_scale() != "log" or axis.get_transform().base != 10:
         return
     low, high = sorted(axis.get_view_interval())
-    if low <= 0:
+    if low <= 0 or len(log_multiples(low, high, (1,))) >= 2:
         return
-    exps = range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1)
-    if sum(low <= 10**e <= high for e in exps) >= 2:
-        return
-    ticks = [c * 10**e for e in exps for c in (1, 2, 5) if low <= c * 10**e <= high]
+    fixed = [getattr(args, f"{name}{end}") is not None for end in ("min", "max")]
+    wide = widen_log_range(low, high, *fixed)
+    if wide != (low, high):
+        low, high = wide
+        getattr(ax, f"set_{name}lim")(low, high)
+    ticks = log_multiples(low, high, (1, 2, 5))
+    if len(ticks) < 2:
+        multiples = log_multiples(low, high)
+        if len(multiples) < 2:
+            print(
+                f"NOTE: the log-scale {name}-axis has less than two labels in {args.output} (fix "
+                f"it by --{name}min or --{name}max)",
+                file=sys.stderr,
+            )
+        ticks = thin_log_ticks(multiples, ticks) if multiples else []
+    plain = all(PLAIN_LOG_TICK_RANGE[0] <= t <= PLAIN_LOG_TICK_RANGE[1] for t in ticks)
 
     def label(
         value: float,
         _: Any,
     ) -> str:
+        if plain:
+            return f"{value:g}"
         exp = math.floor(math.log10(value) + 1e-9)
         coeff = round(value / 10**exp)
         body = f"10^{{{exp}}}" if coeff == 1 else f"{coeff}\\times10^{{{exp}}}"
@@ -1663,9 +2326,11 @@ class XTicks:
 
         Evenly spaced x values keep multiples of the interval of labels if any (e.g., 0, 0.5, 1
         rather than 0.25, 0.75). Otherwise, more ticks are preferred and then shorter labels
-        (e.g., 1, 4, 16, 64 rather than 2, 8, 32).
+        (e.g., 1, 4, 16, 64 rather than 2, 8, 32). Only one tick is kept if `stride` is not less
+        than the number of ticks.
         """
-        candidates = [list(range(o, len(self.positions), stride)) for o in range(stride)]
+        count = len(self.positions)
+        candidates = [list(range(o, count, stride)) for o in range(min(stride, count))]
         step = self.step()
         if step is not None and self.values is not None:
             interval = stride * step
@@ -1801,9 +2466,41 @@ def overflowing_label(
     label: Any,
     vertical: bool,
 ) -> bool:
-    """Return True if an axis label is longer than the axes in the last layout."""
+    """Return True if an axis label is longer than its space in the last layout.
+
+    The space is the width of the axes for the x-axis, and `ylabel_space` for the y-axis.
+    """
+    if vertical:
+        space = ylabel_space(fig, ax)
+    else:
+        space = ax.get_window_extent(fig.canvas.get_renderer()).width
+    return label_length(fig, label, vertical) > space
+
+
+def ylabel_space(
+    fig: Any,
+    ax: Any,
+) -> float:
+    """Return the length from the top of the axes to the bottom of tick labels of the x-axis."""
     axes = ax.get_window_extent(fig.canvas.get_renderer())
-    return label_length(fig, label, vertical) > (axes.height if vertical else axes.width)
+    bottoms = [box.y0 for box in xtick_boxes(fig, ax, draw=False)]
+    return axes.y1 - min([axes.y0, *bottoms])
+
+
+def place_ylabel(
+    fig: Any,
+    ax: Any,
+) -> None:
+    """Align the top of a y-axis label with that of the axes if it is longer than the axes.
+
+    The rest of the label is thus beside tick labels of the x-axis. A label longer than
+    `ylabel_space` is placed at the center of the space instead.
+    """
+    fig.draw_without_rendering()
+    height = ax.get_window_extent(fig.canvas.get_renderer()).height
+    length = label_length(fig, ax.yaxis.label, vertical=True)
+    if length > height:
+        ax.yaxis.label.set_y(1 - min(length, ylabel_space(fig, ax)) / 2 / height)
 
 
 def label_breaks(
@@ -1857,8 +2554,9 @@ def fit_labels(
 ) -> bool:
     """Abbreviate and wrap axis labels by `--abbreviate` or if they are longer than the axes.
 
-    Labels are abbreviated first and then wrapped onto two lines at a space. Return True if the
-    figure is laid out after the last change.
+    Labels of the y-axis can also use the space beside tick labels of the x-axis (see
+    `ylabel_space`). Labels are abbreviated first and then wrapped onto two lines at a space.
+    Return True if the figure is laid out after the last change.
     """
     axis_labels = [("x", ax.xaxis.label, False), ("y", ax.yaxis.label, True)]
     if args.abbreviate:
@@ -1904,6 +2602,91 @@ def fit_labels(
     return laid_out
 
 
+def refine_linear_yaxis(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+) -> None:
+    """Add minor ticks to a linear y-axis and extend its top to a labeled tick if they are apart.
+
+    The top is extended to the next major tick only if it is at least a half of the interval of
+    major ticks away from the last one, so that large values can be read without leaving much
+    space. The top is kept if it is given by `--ymax`. The interval of major ticks is fixed,
+    because the label at the new top may shrink the axes and make matplotlib widen the interval.
+    """
+    fig.draw_without_rendering()  # choose major ticks for the size of the axes
+    ticks = ax.yaxis.get_majorticklocs()
+    if len(ticks) < 2:
+        return
+    step = ticks[1] - ticks[0]
+    if args.ymax is None:
+        top = ax.get_ylim()[1]
+        last = math.floor(top / step + 1e-9)
+        if top - last * step >= step / 2:
+            ax.set_ylim(top=(last + 1) * step)
+    ax.yaxis.set_major_locator(MultipleLocator(step))
+    ax.yaxis.set_minor_locator(AutoMinorLocator())
+
+
+def freeze_ticks(
+    fig: Any,
+    ax: Any,
+) -> None:
+    """Fix major ticks of both axes at those in the last layout.
+
+    Constrained layout lays out a figure twice in each drawing, and tick locators choose ticks
+    by the size of the axes. Ticks chosen for the final size may differ from those for which
+    the margins are computed (e.g., a label at the top of the y-axis beyond the figure), so
+    fixing them makes the next layout fit them. Ticks fixed by other functions are kept.
+    """
+    fig.draw_without_rendering()
+    for axis in (ax.xaxis, ax.yaxis):
+        locator = axis.get_major_locator()
+        if not isinstance(locator, FixedLocator):
+            axis.set_major_locator(FixedLocator(locator()))  # ticks for the current view
+
+
+def keep_top_label_inside(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+) -> None:
+    """Keep the top tick label of the y-axis below the top of the axes.
+
+    If the label is beyond the top, constrained layout shrinks the axes, and the other figures
+    (cropped to their contents) become higher, so figures would not be aligned side by side. The
+    top of the axis is raised a little for the label, or the label is lowered if the top is given
+    by `--ymax`.
+    """
+    constrained = isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine)
+    transform = ax.yaxis.get_transform()
+    for _ in range(3):  # ticks may change with the height of the axes
+        fig.draw_without_rendering()
+        low, high = ax.get_ylim()
+        ticks = [t for t in ax.yaxis.get_major_ticks() if low <= t.get_loc() <= high]
+        if not ticks:
+            return
+        tick = max(ticks, key=lambda t: t.get_loc())
+        axes = ax.get_window_extent()
+        label_top = tick.label1.get_window_extent().y1
+        excess = label_top - axes.y1
+        if excess <= 0.01:  # pixels
+            return
+        if args.ymax is not None:
+            offset = ScaledTranslation(0, -excess / fig.dpi, fig.dpi_scale_trans)
+            tick.label1.set_transform(tick.label1.get_transform() + offset)
+            return
+        # place the tick below the top by the upper half of the label in the axes, which are
+        # enlarged by constrained layout when the label gets inside
+        height = axes.height + (excess if constrained else 0)
+        start, loc = transform.transform([low, tick.get_loc()])
+        position = ax.transData.transform((0, tick.get_loc()))[1]
+        ratio = 1 - (label_top - position) / height
+        if ratio <= 0:
+            return  # too small axes
+        ax.set_ylim(top=transform.inverted().transform([start + (loc - start) / ratio])[0])
+
+
 def fit_figure(
     fig: Any,
     ax: Any,
@@ -1911,10 +2694,131 @@ def fit_figure(
     labels: dict[str, dict[Any, str]],
     xticks: XTicks | None,
 ) -> None:
-    """Fit axis labels and ticks of the x-axis into the axes (`xticks` is None for metrics)."""
+    """Fit axis labels and ticks into the axes (`xticks` is None for metrics on the x-axis)."""
+    if ax.get_yscale() == "linear":
+        refine_linear_yaxis(fig, ax, args)
+    keep_top_label_inside(fig, ax, args)  # fix the height before fitting the y-axis label
     laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
     if xticks is not None:
         thin_xticks(fig, ax, xticks, args, laid_out)
+    if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
+        freeze_ticks(fig, ax)
+    place_ylabel(fig, ax)
+
+
+def crosses(
+    box: Bbox,
+    start: np.ndarray,
+    end: np.ndarray,
+) -> bool:
+    """Return True if a line segment crosses a box."""
+    if not np.isfinite([start, end]).all():
+        return False
+    return Path2D([start, end]).intersects_bbox(box, filled=False)
+
+
+def place_annotations(
+    fig: Any,
+    ax: Any,
+    annotations: list[Any],
+    lines_xy: list[np.ndarray],
+) -> None:
+    """Place annotations around their points to avoid overlaps (`--annotate`).
+
+    Each annotation is placed at the candidate with the least penalty in order of points. It is
+    penalized most for overlapping the other annotations and the outside of the axes, next for
+    overlapping markers and being nearer to other points than its own, and then for crossing lines.
+    Among those with the same penalty, the nearest and first one is chosen. Annotations apart from
+    their points are connected with them by thin lines.
+    """
+    if not annotations:
+        return
+    fig.draw_without_rendering()  # fix the layout to compute positions in pixels
+    renderer = fig.canvas.get_renderer()
+    pixels = fig.dpi / 72  # per point
+    gap = ANNOTATION_OFFSET_RATIO * plt.rcParams["font.size"] * pixels
+    radius = plt.rcParams["lines.markersize"] / 2 * pixels
+    lines = [ax.transData.transform(xy) for xy in lines_xy]
+    points = np.concatenate(lines)
+    markers = [Bbox.from_extents(*(p - radius), *(p + radius)) for p in points]
+    segments = [segment for xy in lines for segment in itertools.pairwise(xy)]
+    frame = ax.get_window_extent(renderer)
+    placed: list[Bbox] = []
+    for annotation in annotations:
+        point = ax.transData.transform(annotation.xy)
+        extent = Text.get_window_extent(annotation, renderer)  # without the connecting line
+        half = np.array([extent.width, extent.height]) / 2
+        best = None
+        for scale in ANNOTATION_DISTANCES:
+            for direction in ANNOTATION_DIRECTIONS:
+                unit = np.array(direction) / np.hypot(*direction)
+                center = point + np.array(direction) * half + unit * (radius + gap * scale)
+                box = Bbox.from_extents(*(center - half), *(center + half))
+                inside = frame.x0 <= box.x0 <= box.x1 <= frame.x1 and (
+                    frame.y0 <= box.y0 <= box.y1 <= frame.y1
+                )
+                # distances from the box to its own point and the nearest one
+                own, nearest = (
+                    np.hypot(*np.maximum(np.abs(p - center) - half, 0).T).min()
+                    for p in (point[np.newaxis], points)
+                )
+                penalty = (
+                    100 * (sum(box.overlaps(b) for b in placed) + (not inside))
+                    + 10 * (sum(box.overlaps(b) for b in markers) + bool(nearest < own - 0.1))
+                    + sum(crosses(box, *segment) for segment in segments)
+                )
+                if best is None or penalty < best[0]:
+                    best = (penalty, center, box, scale >= ANNOTATION_CONNECTED_DISTANCE)
+        _, center, box, connected = best
+        annotation.set_position(tuple((center - point) / pixels))
+        annotation.arrow_patch.set_visible(connected)
+        placed.append(box)
+
+
+def draw_legend_alone(
+    fig: Any,
+    handles: list[Any],
+    texts: list[str],
+    args: argparse.Namespace,
+) -> None:
+    """Draw a legend shared among figures in as few rows as fit in `LEGEND_WIDTHS`.
+
+    Entries are divided evenly into rows, and `--legend-ncol` fixes the number of columns.
+    """
+    count = len(handles)
+    limit = parse_length(LEGEND_WIDTHS[args.format][args.per_row])
+    rows = range(1, count + 1)
+    columns = [args.legend_ncol] if args.legend_ncol else [math.ceil(count / r) for r in rows]
+    margin = 2 * plt.rcParams["savefig.pad_inches"]
+    dpi = fig.dpi
+    fig.set_dpi(LEGEND_DPI)
+    for ncol in dict.fromkeys(columns):
+        legend = fig.legend(
+            handles,
+            texts,
+            loc="center",
+            ncol=ncol,
+            title=args.legend_title or None,
+            borderpad=0,  # no margins to stack legends (e.g., those of lines and boxes)
+            labelspacing=LEGEND_ROW_SPACING,
+        )
+        width = legend.get_window_extent(fig.canvas.get_renderer()).width / LEGEND_DPI + margin
+        if width <= limit or ncol == columns[-1]:
+            break
+        legend.remove()
+    fig.set_dpi(dpi)
+    if width > limit:
+        print(
+            f"WARNING: the legend in {args.output} is wider than {limit * 25.4:.0f} mm; shorten "
+            "names by --labels or reduce --legend-ncol",
+            file=sys.stderr,
+        )
+    elif ncol < count and not args.legend_ncol:
+        print(
+            f"NOTE: the legend is wrapped into {math.ceil(count / ncol)} rows in {args.output} "
+            "(fix it by --legend-ncol)",
+            file=sys.stderr,
+        )
 
 
 def save_figure(
@@ -1931,21 +2835,15 @@ def save_figure(
         handles, texts = proxies, [p.get_label() for p in proxies]
     bbox = None  # use `savefig.bbox` of the current style
     if args.legend_only:
-        # output only a legend in one row to share it among figures
+        # output only a legend to share it among figures
         plt.close(fig)
         fig = plt.figure(layout="none")
-        fig.legend(
-            handles,
-            texts,
-            loc="center",
-            ncol=args.legend_ncol or len(handles),
-            title=args.legend_title or None,
-        )
+        draw_legend_alone(fig, handles, texts, args)
         bbox = "tight"  # crop the figure to the legend
-    elif args.series is not None and args.legend != "none":
+    elif (args.series is not None or args.stack) and args.legend != "none":
         title = args.legend_title or None
         if args.legend == "top":
-            ncol = args.legend_ncol or min(series_count, 4)
+            ncol = args.legend_ncol or min(len(handles) if args.stack else series_count, 4)
             if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
                 # put the legend in the figure to keep the figure size
                 fig.legend(handles, texts, loc="outside upper center", ncol=ncol, title=title)
@@ -1961,12 +2859,20 @@ def save_figure(
                 fig.tight_layout(pad=0.1)
         else:
             ax.legend(handles, texts, loc=args.legend, ncol=args.legend_ncol or 1, title=title)
-    if not args.legend_only:
-        fit()  # after the legend, which may shrink the axes
-
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(args.output, bbox_inches=bbox)
-    plt.close(fig)
+    try:
+        with warnings.catch_warnings():
+            # constrained layout gives up a figure too small for its labels with this warning
+            warnings.filterwarnings("error", "constrained_layout not applied", UserWarning)
+            if not args.legend_only:
+                fit()  # after the legend, which may shrink the axes
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(args.output, bbox_inches=bbox)
+    except UserWarning as e:
+        raise ValueError(
+            f"the figure is too small for its labels and legend (enlarge --width): {args.output}"
+        ) from e
+    finally:
+        plt.close(fig)
 
 
 def plot(
@@ -1988,14 +2894,18 @@ def plot(
         data, baselines = split_series_baselines(data, args.series_hline, keys)
         if data.empty:
             raise ValueError(f"no results other than --series-hline {args.series_hline}")
-    data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
+    data, series_col, series_values, style_ids = assign_series(data, args, labels)
 
     # scale values by a unit (relative values of `--normalize` have no units)
     factor, unit = 1.0, None
     if args.normalize is None:
-        factor, unit = choose_unit(y.unit, data["y"].max(), args.yunit)
+        factor, unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
     for col in ["y", "std", "min", "max"]:
         data[col] = data[col] / factor
+    stack = stack_columns(data)
+    if args.stack_percent:
+        unit = "%"
+        data["y"] = np.where(data["y"] > 0, 100.0, 0.0)
     if baselines is not None:
         if args.series is None:
             baselines = baselines.assign(_series="")
@@ -2006,10 +2916,12 @@ def plot(
     nines = is_dist and not args.categorical_x  # percentiles on a "nines" scale
     is_box = args.kind == "box"
     x_values = order_x_values(list(data[args.x].unique()), args.x, args.where)
+    x_names = value_names(labels, args.x)
     x_styles = None  # styles for each x value if bars/boxes are colored by x values
     if args.kind in ("bar", "box") and args.series is None:
         # use the same colors as series (e.g., `-x impl`)
-        x_values, x_styles = order_series(list(data[args.x].unique()), series_labels)
+        x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.ablation)
+        x_names = series_labels
     numeric_x = (
         args.kind == "line"
         and not args.categorical_x
@@ -2042,48 +2954,63 @@ def plot(
         if is_box:
             offset = (i - (len(series_values) - 1) / 2) * bar_width
             x_list = [v for v in x_values if (sub[args.x] == v).any()]
-            color, hatch = FILL_COLORS[k % len(FILL_COLORS)], HATCHES[k % len(HATCHES)]
             boxes = ax.bxp(
                 [box_stats(sub[sub[args.x] == v], args.box_quantiles) for v in x_list],
                 positions=[position[v] + offset for v in x_list],
                 widths=bar_width * 0.8,
                 patch_artist=True,
                 showfliers=False,
-                boxprops={"facecolor": color, "hatch": hatch},  # widths are in `boxplot.*`
+                boxprops=patch_style(k, args.format),  # widths are in `boxplot.*`
                 medianprops={"color": "black"},
                 manage_ticks=False,
             )["boxes"]
             if x_styles is None:
-                proxies.append(make_patch(k, label))
+                proxies.append(make_patch(k, label, args.format))
                 continue
             for v, box in zip(x_list, boxes, strict=True):
                 j = x_styles[x_values.index(v)]
-                box.set_facecolor(FILL_COLORS[j % len(FILL_COLORS)])
-                box.set_hatch(HATCHES[j % len(HATCHES)])
+                box.set(**patch_style(j, args.format))
             for v, j in zip(x_values, x_styles, strict=True):
-                proxies.append(make_patch(j, display_name(v, series_labels)))
+                proxies.append(make_patch(j, display_name(v, series_labels), args.format))
         elif args.kind == "bar":
             offset = (i - (len(series_values) - 1) / 2) * bar_width
-            bars = ax.bar(
-                sub["pos"] + offset,
-                sub["y"],
-                bar_width,
-                yerr=yerr,
-                label=label,
-                color=FILL_COLORS[k % len(FILL_COLORS)],
-                hatch=HATCHES[k % len(HATCHES)],
-                edgecolor="black",
-                linewidth=plt.rcParams["patch.linewidth"],
-                error_kw={"elinewidth": errorbar_width()},
-            )
+            if stack:
+                styles = stack_styles(stack, k if x_styles is None else None, args.format)
+                heights = [sub["y"] * sub[c] for c in stack]
+            else:
+                styles, heights = [patch_style(k, args.format)], [sub["y"]]
+            bottom = 0.0
+            for n, (style, height) in enumerate(zip(styles, heights, strict=True)):
+                bars = ax.bar(
+                    sub["pos"] + offset,
+                    height,
+                    bar_width,
+                    bottom=bottom,
+                    yerr=yerr if n == len(heights) - 1 else None,
+                    label=label if n == 0 else None,
+                    **style,
+                    linewidth=plt.rcParams["patch.linewidth"],
+                    error_kw={"elinewidth": errorbar_width()},
+                )
+                if n > 0:
+                    for bar in bars:
+                        # keep the margin of the y-axis over empty segments at the tops
+                        bar.sticky_edges.y.clear()
+                if stack and args.stack_by_x:
+                    for v, bar in zip(sub[args.x], bars, strict=True):
+                        j = x_styles[x_values.index(v)]
+                        bar.set(**stack_styles(stack, j, args.format)[n])
+                bottom = bottom + height
             all_bars += zip(bars, sub["y"], strict=True)
-            if x_styles is not None:
+            if stack:
+                if x_styles is None:
+                    proxies.append(make_patch(k, label, args.format))
+            elif x_styles is not None:
                 for v, bar in zip(sub[args.x], bars, strict=True):
                     j = x_styles[x_values.index(v)]
-                    bar.set_facecolor(FILL_COLORS[j % len(FILL_COLORS)])
-                    bar.set_hatch(HATCHES[j % len(HATCHES)])
+                    bar.set(**patch_style(j, args.format))
                 for v, j in zip(x_values, x_styles, strict=True):
-                    proxies.append(make_patch(j, display_name(v, series_labels)))
+                    proxies.append(make_patch(j, display_name(v, series_labels), args.format))
         else:
             style = line_style(k)
             if args.x == TIME:
@@ -2095,13 +3022,19 @@ def plot(
             if baselines is not None:
                 draw_series_hline(ax, baselines[baselines[series_col] == s], k, args)
 
+    if stack:
+        names = stack_names(stack, series_labels, args)
+        is_shared = x_styles is None or args.stack_by_x
+        proxies += make_stack_patches(stack, names, is_shared, args.format)
+
     # axes
     logx = log_base(args.logx, 2)
     if args.logy is None:
         logy = 10.0 if is_dist or is_box else None
     else:
         logy = log_base(args.logy, 10)
-    set_limits(ax, args, logx, logy, zero_x=args.x == TIME)
+    zero_y = not (data["y"] < 0).any()  # e.g., memory usage below baselines
+    set_limits(ax, args, logx, logy, zero_x=args.x == TIME, zero_y=zero_y)
     # ticks at x values, which are thinned out if their labels overlap (see `fit_figure`)
     if nines:
         # P50, P90, P99, ... within the range of the given percentiles
@@ -2119,13 +3052,13 @@ def plot(
     elif x_styles is None and pd.api.types.is_numeric_dtype(data[args.x]):
         xticks = XTicks(
             [position[v] for v in x_values],
-            [format_value(v) for v in x_values],
+            [display_name(v, x_names) for v in x_values],
             [float(v) for v in x_values],
         )
     else:
         xticks = XTicks(
             [position[v] for v in x_values],
-            [display_name(v, series_labels) if x_styles else format_value(v) for v in x_values],
+            [display_name(v, x_names) for v in x_values],
             None,
         )
     xticks.apply(ax, list(range(len(xticks.positions))))  # also replaces minor ticks of log axes
@@ -2140,10 +3073,11 @@ def plot(
         vlines = [-math.log10(1 - v) for v in vlines]
     elif not numeric_x:
         vlines = [categorical_position(v, x_values, position) for v in vlines]
-    draw_reference_lines(ax, vlines, hlines)
+    draw_reference_lines(ax, vlines, hlines, args.kind)
     if args.ymax is not None:
         label_clipped_bars(ax, all_bars)
-    fill_log_ticks(ax.yaxis)
+    raise_lines(ax)
+    fill_log_ticks(ax, "y", args)
     ax.grid(axis="y", which="major")
     ax.grid(axis="y", which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -2183,22 +3117,20 @@ def plot_parametric(
     """
     fig, ax = new_figure(args)
     series_labels = labels.get("series", {})
-    data, series_col, series_values, style_ids = assign_series(data, args, series_labels)
+    data, series_col, series_values, style_ids = assign_series(data, args, labels)
 
     # scale values by units
     x_cols, y_cols = ("x", "x_std", "x_min", "x_max"), ("y", "std", "min", "max")
     x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
-    y_factor, y_unit = choose_unit(y.unit, data["y"].max(), args.yunit)
+    y_factor, y_unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
     for cols, factor in ((x_cols, x_factor), (y_cols, y_factor)):
         for col in cols:
             data[col] = data[col] / factor
 
-    # draw markers on the edges of axes (e.g., zero throughput) without clipping them, unless
-    # limits of axes are given and some points may be outside of them
-    limits = (args.xmin, args.xmax, args.ymin, args.ymax)
-    clip_on = any(v is not None for v in limits)
+    along_names = value_names(labels, args.along)
+    lines_xy, annotations = [], []
     for s, k in zip(series_values, style_ids, strict=True):
-        sub = data[data[series_col] == s].sort_values(args.along)
+        sub = data[data[series_col] == s]  # sorted by the --along column
         style = line_style(k)
         ax.errorbar(
             sub["x"],
@@ -2206,28 +3138,39 @@ def plot_parametric(
             xerr=error_bars(sub, x_cols, args.error_bar),
             yerr=error_bars(sub, y_cols, args.error_bar),
             label=display_name(s, series_labels),
-            clip_on=clip_on,
             **style,
         )
+        lines_xy.append(sub[["x", "y"]].to_numpy(dtype=float))
         if args.annotate:
-            offset = ANNOTATION_OFFSET_RATIO * plt.rcParams["font.size"]
             for v, px, py in zip(sub[args.along], sub["x"], sub["y"], strict=True):
-                ax.annotate(
-                    format_value(v),
+                annotation = ax.annotate(
+                    display_name(v, along_names),
                     (px, py),
-                    xytext=(offset, offset),
+                    xytext=(0, 0),  # placed by `place_annotations`
                     textcoords="offset points",
                     fontsize=ANNOTATION_FONTSIZE_RATIO * plt.rcParams["font.size"],
                     color=style["color"],
+                    ha="center",
+                    va="center",
+                    arrowprops={
+                        "arrowstyle": "-",
+                        "color": style["color"],
+                        "linewidth": ANNOTATION_LINE_WIDTH_RATIO * plt.rcParams["lines.linewidth"],
+                        "shrinkA": 0,
+                        "shrinkB": plt.rcParams["lines.markersize"] / 2,
+                    },
                 )
+                annotation.set_in_layout(False)
+                annotations.append(annotation)
 
     # axes (with margins to keep annotations inside them)
     if args.annotate:
         ax.margins(ANNOTATION_MARGIN)
     set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
-    draw_reference_lines(ax, *lines)
-    fill_log_ticks(ax.xaxis)
-    fill_log_ticks(ax.yaxis)
+    draw_reference_lines(ax, *lines, args.kind)
+    raise_lines(ax)
+    fill_log_ticks(ax, "x", args)
+    fill_log_ticks(ax, "y", args)
     ax.grid(which="major")
     ax.grid(which="minor", **minor_grid())
     ax.set_axisbelow(True)
@@ -2236,9 +3179,290 @@ def plot_parametric(
     axis_labels = labels.get("axis", {})
     ax.set_xlabel(args.xlabel or f"{axis_labels.get('x', x.label)} [{x_unit}]")
     ax.set_ylabel(args.ylabel or y_label(axis_labels.get("y", y.label), y_unit, args))
-    save_figure(
-        fig, ax, args, len(series_values), [], lambda: fit_figure(fig, ax, args, labels, None)
-    )
+
+    def fit() -> None:
+        fit_figure(fig, ax, args, labels, None)
+        place_annotations(fig, ax, annotations, lines_xy)
+
+    save_figure(fig, ax, args, len(series_values), [], fit)
+
+
+################################################################################
+# Tables
+################################################################################
+
+
+def split_output(
+    output: Path,
+) -> tuple[Path, Path]:
+    """Split the directory of a figure at the last directory named `fig`.
+
+    Return the directory having `fig` and the relative one in `fig` (e.g., `out` and `zipf` for
+    `out/fig/zipf/throughput.svg`), or the directory of the figure and an empty one without `fig`.
+    """
+    parts = output.parent.parts
+    if FIGURE_DIR not in parts:
+        return output.parent, Path()
+    pos = len(parts) - parts[::-1].index(FIGURE_DIR) - 1
+    return Path(*parts[:pos]), Path(*parts[pos + 1 :])
+
+
+def table_path(
+    output: Path,
+    fmt: str,
+) -> Path:
+    """Return a path of a table in a format (`csv` or `md`) for an output path of a figure.
+
+    The last directory named `fig` in the path is replaced by `tab/<fmt>` (e.g.,
+    `out/fig/zipf/throughput.svg` gives `out/tab/csv/zipf/throughput.csv`). `tab/<fmt>` is
+    created beside the figure if there is no such directory.
+    """
+    root, directory = split_output(output)
+    return root / TABLE_DIR / fmt / directory / f"{output.stem}.{fmt}"
+
+
+def undefined_std(
+    data: pd.DataFrame,
+    std: str = "std",
+    count: str = "count",
+) -> pd.DataFrame:
+    """Remove standard deviations of single runs, which are not zero but undefined."""
+    return data.assign(**{std: data[std].where(data[count] > 1)})
+
+
+def decimal_places(
+    value: float,
+) -> int:
+    """Return the number of decimal places for `TABLE_DIGITS` significant digits."""
+    magnitude = math.floor(math.log10(abs(value))) if value != 0 else 0
+    return max(0, TABLE_DIGITS - 1 - magnitude)
+
+
+def format_number(
+    value: float,
+) -> str:
+    """Format a value without errors in `TABLE_DIGITS` significant digits."""
+    return f"{value:.{decimal_places(value)}f}"
+
+
+def format_cell(
+    row: Mapping[str, Any],
+    cols: tuple[str, str, str, str],
+    factor: float,
+    method: str,
+) -> str:
+    """Format a value in `cols` (value, std, min, and max columns) with its error.
+
+    The value has `TABLE_DIGITS` significant digits, and its error has the same decimal places.
+    The error is a standard deviation unless `method` is `minmax`.
+    """
+    value, std, low, high = (row[c] / factor for c in cols)
+    digits = decimal_places(value)
+    if method == "minmax":
+        return f"{value:.{digits}f} ({low:.{digits}f} to {high:.{digits}f})"
+    return f"{value:.{digits}f} ± {'-' if math.isnan(std) else f'{std:.{digits}f}'}"
+
+
+def output_tables(
+    args: argparse.Namespace,
+    data: pd.DataFrame,
+    title: str,
+    table: str,
+) -> None:
+    """Output statistics as a CSV file for other software and a Markdown file for reading."""
+    counts = data[[c for c in ("count", "x_count", "y_count") if c in data.columns]]
+    low, high = int(counts.min().min()), int(counts.max().max())
+    runs = f"{low}" if low == high else f"{low} to {high}"
+    error = "(min to max)" if args.error_bar == "minmax" else "± standard deviation"
+    notes = f"- Values: {args.agg} {error} of {runs} run{'' if high == 1 else 's'}"
+    if args.where:
+        notes += f"\n- Conditions: {', '.join(f'`{c}`' for c in args.where)}"
+    for fmt in ("csv", "md"):
+        path = table_path(args.output, fmt)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if fmt == "csv":
+            data.to_csv(path, index=False)
+        else:
+            path.write_text(f"# {title}\n\n{notes}\n\n{table}", encoding="utf-8")
+
+
+def output_environments(
+    args: argparse.Namespace,
+    cache: dict[Any, Any],
+) -> None:
+    """Output a summary of the environment of measurement for each input file.
+
+    Summaries are created in `env` beside `fig` (or beside the figure without `fig`), and shared
+    among figures. Input files without records of environments are only noted.
+    """
+    root, _ = split_output(args.output)
+    for csv in args.csv:
+        key = ("environment", root, csv)
+        if key in cache:
+            continue
+        cache[key] = True
+        name = csv.name.removesuffix(COMPRESSED_SUFFIX)
+        log = csv.with_name(f"{name}.log")
+        try:
+            summary = summarize_environment(read_log(log), name)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            print(f"NOTE: cannot read the environment in {log}: {e!r}", file=sys.stderr)
+            continue
+        if summary is None:
+            print(f"NOTE: no environment of measurement is recorded for {csv}", file=sys.stderr)
+            continue
+        path = root / ENVIRONMENT_DIR / f"{Path(name).stem}.md"
+        if cache.setdefault(path, csv) != csv:  # files with the same name in other directories
+            path = path.with_name(f"{csv.absolute().parent.name}_{path.name}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(summary, encoding="utf-8")
+
+
+def tabulate(
+    data: pd.DataFrame,
+    args: argparse.Namespace,
+    y: MetricSpec,
+    labels: dict[str, dict[Any, Any]],
+) -> None:
+    """Output tables of aggregated results drawn by `plot` in the same order and unit.
+
+    CSV files have a row for each point (or quantile of a box) with values in the base unit
+    (e.g., ops/s), which is given by the `unit` column (empty for relative values). Markdown
+    files have a row for each x value and a column for each series, or a row for each box and a
+    column for each quantile, with values in the unit of the figure. Segments of stacked bars are
+    in additional columns of both the files.
+    """
+    data = undefined_std(data)
+    stack = stack_columns(data)
+    data = data.assign(**{c: data[c] * data["y"] for c in stack})
+
+    # order x values and series as in the figure
+    x_order, drawn = [], data
+    if args.series_hline is not None:
+        keys = [args.x] + ([args.series] if args.series is not None else [])
+        drawn, baselines = split_series_baselines(data, args.series_hline, keys)
+        # series only with baselines are not drawn
+        if args.series is not None:
+            baselines = baselines[baselines[args.series].isin(drawn[args.series])]
+        x_order = list(baselines[args.x].unique())
+        data = pd.concat([baselines, drawn])
+    x_values = list(drawn[args.x].unique())
+    x_names = value_names(labels, args.x)
+    if args.kind in ("bar", "box") and args.series is None:
+        x_order += order_series(x_values, labels, args.ablation)[0]
+        x_names = labels["series"]
+    else:
+        x_order += order_x_values(x_values, args.x, args.where)
+    drawn, series_col, series_values, _ = assign_series(drawn, args, labels)
+    if args.series is None:
+        data = data.assign(**{series_col: ""})
+    factor, unit = 1.0, None
+    if args.normalize is None:
+        factor, unit = choose_unit(y.unit, drawn["y"].abs().max(), args.yunit)
+
+    # sort results in the order, where None is for empty x values of baselines (NaN != NaN)
+    x_ids = {None if pd.isna(v) else v: i for i, v in enumerate(x_order)}
+    is_box = args.kind == "box"
+    if is_box:
+        hits = [np.isclose(data[PERCENTILE], q) for q in args.box_quantiles]
+        data = data[np.logical_or.reduce(hits)]
+    data = data.assign(
+        _x=[x_ids[None if pd.isna(v) else v] for v in data[args.x]],
+        _s=data[series_col].map(series_values.index),
+    ).sort_values(["_s", "_x", *([PERCENTILE] if is_box else [])])
+
+    # a Markdown table
+    axis = labels["axis"]
+    if args.x == PERCENTILE:
+        x_texts = [format_percent(v) for v in x_order]
+    else:
+        x_texts = [display_name(v, x_names) for v in x_order]
+    series_names = [display_name(s, labels["series"]) for s in series_values]
+    x_label = args.xlabel or axis.get(args.x, args.x)
+    name = axis.get("y", y.label)
+    if unit is None:
+        title = args.ylabel or relative_label(name, args, labels["series"], axis)
+    else:
+        title = args.ylabel or y_label(name, unit, args)
+    cells, segments = {}, {}
+    for row in data.to_dict("records"):
+        key = (row["_x"], row["_s"], *([row[PERCENTILE]] if is_box else []))
+        cells[key] = format_cell(row, ("y", "std", "min", "max"), factor, args.error_bar)
+        divisor = factor
+        if args.stack_percent:
+            divisor = row["y"] / 100 or 1.0  # all the segments of zero are zero
+        segments[key] = [format_number(row[c] / divisor) for c in stack]
+    if is_box:
+        quantiles = sorted(data[PERCENTILE].unique())
+        header = [x_label, *(f"P{format_percent(q)}" for q in quantiles)]
+        rows = []
+        for i, x_text in enumerate(x_texts):
+            for j, series_name in enumerate(series_names):
+                values = [cells.get((i, j, q), "-") for q in quantiles]
+                if any(v != "-" for v in values):
+                    rows.append([x_text, *([series_name] if args.series else []), *values])
+        if args.series is not None:
+            header.insert(1, axis.get(args.series, args.series))
+    else:
+        names = series_names if args.series is not None else [title]
+        parts = stack_names(stack, labels["series"], args)
+        if args.stack_percent:
+            parts = [f"{p} [%]" for p in parts]
+        header = [x_label, *(c for n in names for c in (n, *(f"{n}: {p}" for p in parts)))]
+        rows = [[x_text] for x_text in x_texts]
+        for i, row in enumerate(rows):
+            for j in range(len(series_names)):
+                row += [cells.get((i, j), "-"), *segments.get((i, j), ["-"] * len(stack))]
+    num_keys = 2 if is_box and args.series is not None else 1
+
+    drop = ["y", "_x", "_s", *(["_series"] if args.series is None else [])]
+    base_unit = "" if unit is None else UNITS[y.unit][0][1]
+    data = data.drop(columns=drop).assign(unit=base_unit)
+    output_tables(args, data, title, markdown_table(header, rows, num_keys))
+
+
+def tabulate_parametric(
+    data: pd.DataFrame,
+    args: argparse.Namespace,
+    x: MetricSpec,
+    y: MetricSpec,
+    labels: dict[str, dict[Any, Any]],
+) -> None:
+    """Output tables of metrics on both axes drawn by `plot_parametric`.
+
+    Both the files have a row for each point, and units of values are the same as those of
+    `tabulate`.
+    """
+    data, series_col, series_values, _ = assign_series(data, args, labels)
+    data = undefined_std(undefined_std(data), "x_std", "x_count")
+    data = data.assign(_s=data[series_col].map(series_values.index))
+    data = data.sort_values("_s", kind="stable")  # sorted by the --along column
+
+    axis = labels["axis"]
+    x_factor, x_unit = choose_unit(x.unit, data["x"].max(), args.xunit)
+    y_factor, y_unit = choose_unit(y.unit, data["y"].abs().max(), args.yunit)
+    x_label = args.xlabel or f"{axis.get('x', x.label)} [{x_unit}]"
+    ylabel = args.ylabel or y_label(axis.get("y", y.label), y_unit, args)
+    has_series = args.series is not None
+    along_names = value_names(labels, args.along)
+    header = [axis.get(args.along, args.along), x_label, ylabel]
+    if has_series:
+        header.insert(0, axis.get(args.series, args.series))
+    rows = [
+        [
+            *([display_name(row[series_col], labels["series"])] if has_series else []),
+            display_name(row[args.along], along_names),
+            format_cell(row, ("x", "x_std", "x_min", "x_max"), x_factor, args.error_bar),
+            format_cell(row, ("y", "std", "min", "max"), y_factor, args.error_bar),
+        ]
+        for row in data.to_dict("records")
+    ]
+
+    data = data.drop(columns=["_s", *([] if has_series else ["_series"])])
+    data = data.rename(columns={f: f"y_{f}" for f in ("std", "min", "max", "count")})
+    data = data.assign(x_unit=UNITS[x.unit][0][1], y_unit=UNITS[y.unit][0][1])
+    table = markdown_table(header, rows, 2 if has_series else 1)
+    output_tables(args, data, f"{ylabel} vs. {x_label}", table)
 
 
 ################################################################################
@@ -2253,12 +3477,19 @@ def build_parser(
     parser = argparse.ArgumentParser(
         description=profile.description, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("csv", nargs="*", type=Path, help="CSV files of benchmark results")
+    parser.add_argument(
+        "csv",
+        nargs="*",
+        type=Path,
+        help="CSV files of benchmark results, which may be compressed by Zstandard (.zst)",
+    )
     parser.add_argument(
         "-o",
         "--output",
         type=Path,
-        help="an output file, whose extension is appended according to --format if omitted",
+        help="an output file, whose extension is appended according to --format if omitted "
+        f"(tables are output to {TABLE_DIR}/csv and {TABLE_DIR}/md, which replace the directory "
+        f"'{FIGURE_DIR}' in the path if any)",
     )
     parser.add_argument(
         "--format",
@@ -2294,7 +3525,8 @@ def build_parser(
         "--along",
         metavar="COLUMN",
         help="plot metrics on both axes (-x and -y) and connect points of each series in "
-        "ascending order of this column (e.g., thread)",
+        "order of this column (e.g., thread), which is ascending unless texts are listed by "
+        "--where",
     )
     parser.add_argument(
         "--annotate",
@@ -2340,6 +3572,26 @@ def build_parser(
         "--error-bar", choices=["none", "std", "minmax"], default="none", help="error bars"
     )
     parser.add_argument(
+        "--stack",
+        type=lambda s: s.split(","),
+        metavar="OP[,OP...]",
+        help="split bars into operations that are parts of the metric of -y, which are stacked "
+        "from the bottom with the rest at the top (e.g., -y memory:Allocated --stack Used, or -y "
+        "throughput --stack Read,Update)",
+    )
+    parser.add_argument(
+        "--stack-percent",
+        action="store_true",
+        help="draw segments of --stack as percentages of the metric of -y (i.e., all the bars have "
+        "the same height)",
+    )
+    parser.add_argument(
+        "--stack-rest",
+        default="Others",
+        metavar="NAME",
+        help="a display name of the rest of --stack (default: %(default)s)",
+    )
+    parser.add_argument(
         "--normalize",
         metavar="COL=VAL",
         help="plot values relative to those of a baseline with the same values of the other "
@@ -2347,16 +3599,25 @@ def build_parser(
         "for scalability)",
     )
     parser.add_argument(
+        "--per-row",
+        choices=list(ROW_SIZES["pdf"]),
+        default=DEFAULT_PER_ROW,
+        help="the number of figures put side by side in a 16:9 slide (SVG) or the text width of "
+        "two-column papers (PDF), which gives the default size of figures; col2 puts two figures "
+        "in one column (only for PDF) "
+        f"(default: {DEFAULT_PER_ROW})",
+    )
+    parser.add_argument(
         "--width",
         help=f"a figure width with a unit (in, mm, cm, pt) or a preset {list(WIDTH_PRESETS)} "
-        f"(default: {', '.join(f'{v} for {k}' for k, v in DEFAULT_WIDTHS.items())})",
+        "(default: given by --per-row)",
     )
     parser.add_argument("--height", help="a figure height (default: width * aspect)")
     parser.add_argument(
         "--aspect",
         type=float,
-        help="height / width "
-        f"(default: {', '.join(f'{v:.3g} for {k}' for k, v in DEFAULT_ASPECTS.items())})",
+        help="height / width (default: given by --per-row, or "
+        f"{', '.join(f'{v:.3g} for {k}' for k, v in DEFAULT_ASPECTS.items())} with --width)",
     )
     font_sizes = ", ".join(f"{s['font.size']:g} for {k}" for k, s in FORMAT_STYLES.items())
     parser.add_argument(
@@ -2448,7 +3709,9 @@ def build_parser(
     parser.add_argument(
         "--legend-only",
         action="store_true",
-        help="output only a legend (in one row by default) to share it among figures",
+        help="output only a legend to share it among figures, which is wrapped if it is wider than "
+        "a slide (SVG), the text width of papers (PDF), or one column (PDF with --per-row 2 "
+        "or col2)",
     )
     parser.add_argument(
         "--xtick-stride",
@@ -2465,8 +3728,17 @@ def build_parser(
     parser.add_argument(
         "--labels",
         type=Path,
-        help="a YAML file of display names: {series: {VALUE: NAME}, axis: {COLUMN|x|y: NAME}, "
-        "abbreviations: {WORD: ABBREVIATION}}",
+        help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
+        "axis: {COLUMN|x|y: NAME}, values: {COLUMN: {VALUE: NAME}}, "
+        "abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
+        "where series in a group share a style (see --ablation) and styles start from the first "
+        "entry",
+    )
+    parser.add_argument(
+        "--ablation",
+        action="store_true",
+        help="compare variants in groups of --labels, which share a color and a marker and differ "
+        "in filling, line styles, and hatches (the last one in each group is emphasized)",
     )
     parser.add_argument("--print-data", action="store_true", help="print aggregated data to stdout")
     return parser
@@ -2503,8 +3775,20 @@ def parse_args(
 
     if args.legend is None:
         args.legend = DEFAULT_LEGENDS[args.format]
-    if args.font_size is not None and args.font_size <= 0:
+    if args.per_row not in ROW_SIZES[args.format]:
+        parser.error(f"--per-row {args.per_row} cannot be used with the format '{args.format}'")
+    if args.font_size is not None and not 0 < args.font_size < math.inf:
         parser.error("--font-size must be positive")
+    for name, length in (("--width", args.width), ("--height", args.height)):
+        try:
+            if length is not None:
+                parse_length(length)
+        except ValueError as e:
+            parser.error(f"{name}: {e}")
+    if args.aspect is not None and not 0 < args.aspect < math.inf:
+        parser.error("--aspect must be positive")
+    if args.legend_ncol is not None and args.legend_ncol < 1:
+        parser.error("--legend-ncol must be positive")
     if args.xtick_stride is not None:
         if args.xtick_stride < 1:
             parser.error("--xtick-stride must be positive")
@@ -2527,6 +3811,24 @@ def parse_args(
             parser.error(f"--logx cannot be used with -x {PERCENTILE} (a nines scale)")
     if args.kind == "box" and args.error_bar != "none":
         parser.error("box plots do not support --error-bar")
+    if args.stack_percent:
+        if args.stack is None:
+            parser.error("--stack-percent requires --stack")
+        if args.error_bar != "none":
+            parser.error("--stack-percent does not support --error-bar")
+        if args.normalize is not None or args.yunit is not None:
+            parser.error("--stack-percent conflicts with --normalize and --yunit")
+        if args.ymax is None:
+            args.ymax = 100.0
+    if args.stack is not None:
+        if args.kind != "bar":
+            parser.error("--stack supports only bar plots")
+        if OP in (args.x, args.series):
+            parser.error(f"--stack cannot be used with '{OP}' of -x or --series")
+        if not all(args.stack) or len(set(args.stack)) != len(args.stack):
+            parser.error("--stack requires different operations")
+        if args.logy is not None and args.logy is not False:
+            parser.error("--stack conflicts with --logy (lengths of segments have no meanings)")
     if args.normalize is not None:
         cond = parse_condition(args.normalize)
         if cond is None or cond[1] != "=" or len(cond[2]) != 1:
@@ -2614,10 +3916,13 @@ def merge_metrics(
     """
     rows = pd.concat([xs[keys], ys[keys]]).drop_duplicates()
     data = rows.merge(xs, on=keys, how="left").merge(ys, on=keys, how="left")
-    for spec, cols in ((x, ["x", "x_std", "x_min", "x_max"]), (y, ["y", "std", "min", "max"])):
+    for spec, cols in (
+        (x, ["x", "x_std", "x_min", "x_max", "x_count"]),
+        (y, ["y", "std", "min", "max", "count"]),
+    ):
         if spec.zero_if_missing:
             data[cols] = data[cols].fillna(0.0)
-    return data.dropna().reset_index(drop=True)
+    return data.dropna(subset=["x", "y"]).reset_index(drop=True)
 
 
 def reference_lines(
@@ -2634,15 +3939,75 @@ def reference_lines(
 def load_labels(
     path: Path | None,
     profile: Profile,
-) -> dict[str, dict[Any, str]]:
-    """Load display names from a label file with default axis labels."""
+) -> dict[str, dict[Any, Any]]:
+    """Load display names from a label file with default axis labels.
+
+    Groups of series in `series` are flattened, and positions of series are added as
+    `SERIES_POSITIONS` (see `series_positions`), which start from the group of a series given by
+    `first` in `styles` if any.
+    """
     labels = {}
     if path is not None:
         labels = yaml.safe_load(path.read_text()) or {}
         if not isinstance(labels, dict) or not all(isinstance(v, dict) for v in labels.values()):
             raise ValueError(f"{path}: mappings of 'series' and 'axis' are required")
+    styles = labels.get("styles", {})
+    if unknown := [k for k in styles if k != "first"]:
+        raise ValueError(f"{path}: unknown keys in 'styles': {', '.join(map(str, unknown))}")
+    for col, names in labels.get("values", {}).items():
+        if not isinstance(names, dict) or any(isinstance(v, dict) for v in names.values()):
+            raise ValueError(f"{path}: 'values' requires a mapping of names for column '{col}'")
+    names, positions = series_positions(labels.get("series", {}), styles.get("first"), path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
-    return {**labels, "axis": axis}
+    names = {**profile.op_labels, **names}  # operations can also be series
+    return {**labels, "series": names, SERIES_POSITIONS: positions, "axis": axis}
+
+
+def series_positions(
+    series: dict[Any, Any],
+    first: Any,
+    path: Path | None,
+) -> tuple[dict[Any, Any], dict[str, tuple[int, int]]]:
+    """Flatten groups of series and return their display names and positions.
+
+    An entry of `series` is a display name of a series or a mapping of a group of series
+    (`{GROUP: {VALUE: NAME}}`), whose name is only a heading. Positions are those of a group (in
+    which a series is a group of its own) and of a series in its group. The last series in each
+    group has zero as the most emphasized one, and the others follow it in order. If `first` is a
+    series or a heading of a group, its group is moved to the head, and the others keep their
+    order (e.g., the first group other than that of `first` has the second color).
+    """
+    names, positions, headings = {}, {}, {}
+    for g, (key, value) in enumerate(series.items()):
+        members = value if isinstance(value, dict) else {key: value}
+        if not members:
+            raise ValueError(f"{path}: group '{key}' in 'series' has no series")
+        if isinstance(value, dict):
+            headings[format_value(key)] = g
+        for m, (k, name) in enumerate(members.items(), start=1):
+            if isinstance(name, dict):
+                raise ValueError(f"{path}: group '{key}' in 'series' has a nested group '{k}'")
+            if format_value(k) in positions:
+                raise ValueError(f"{path}: series '{k}' appears twice in 'series'")
+            names[k] = name
+            positions[format_value(k)] = (g, m % len(members))
+    if first is None:
+        return names, positions
+    start = format_value(first)
+    if start not in positions and start not in headings:
+        raise ValueError(f"{path}: 'first' in 'styles' is not in 'series': {first}")
+    g0 = headings[start] if start in headings else positions[start][0]
+    return names, {k: (to_head(g, g0), m) for k, (g, m) in positions.items()}
+
+
+def to_head(
+    position: int,
+    moved: int,
+) -> int:
+    """Return a position after moving that of `moved` to the head."""
+    if position == moved:
+        return 0
+    return position + 1 if position < moved else position
 
 
 def output_figure(
@@ -2650,8 +4015,14 @@ def output_figure(
     cache: dict[Any, Any],
     profile: Profile,
 ) -> None:
-    """Output a figure specified by parsed arguments (loaded results and labels are cached)."""
+    """Output a figure specified by parsed arguments and tables of its statistics.
+
+    Loaded results and labels are cached. Figures only with legends have no tables. Environments
+    of measurement are also output once for each input file.
+    """
     op_as_key = OP in (args.x, args.series, args.along)
+    # competitors on the x-axis have their styles in stacked bars, as in the other bars
+    args.stack_by_x = args.series is None and args.x == profile.series
     series = [args.series] if args.series is not None else []
     labels_key = ("labels", args.labels)
     if labels_key not in cache:
@@ -2669,30 +4040,44 @@ def output_figure(
         y = parse_metric_spec(args.y, args.x, args.kind, op_as_key, profile)
         keys = [args.x, *series] + ([PERCENTILE] if args.kind == "box" else [])
         filtered = filter_data(df, y, keys, args)
-        # results with empty keys can be baselines of `--normalize` or `--series-hline`
-        dropna = args.normalize is None and args.series_hline is None
-        data = aggregate(filtered, keys, args.agg, dropna=dropna)
+        data = aggregate(filtered, keys, args.agg)
+        if args.stack is not None:
+            if y.metric == LATENCY:
+                raise ValueError("--stack does not support latency, which is not additive")
+            data = add_stack(data, df, y, keys, args)
         if args.normalize is not None:
-            # results with empty keys can be baselines, but have no positions to be drawn
-            data = normalize(data, args.normalize, keys).dropna(subset=keys)
+            data = normalize(data, args.normalize, keys)
+        data = drop_empty_x(data, args)  # after using them as baselines
+        for col in series:
+            data = fill_empty(data, col)
         if args.print_data:
             print(data.drop(columns="y").to_string(index=False))
-        plot(data, args, y, labels, reference_lines(filtered, args))
+        plot(data.copy(), args, y, labels, reference_lines(filtered, args))
+        if not args.legend_only:
+            tabulate(data, args, y, labels)
     else:
         x = parse_metric_spec(args.x, None, args.kind, op_as_key, profile, "-x")
         y = parse_metric_spec(args.y, None, args.kind, op_as_key, profile)
         keys = [args.along, *series]
-        stats = ["y", "std", "min", "max"]
+        stats = ["y", "std", "min", "max", "count"]
         xs = aggregate(filter_data(df, x, keys, args), keys, args.agg)[keys + stats]
-        xs = xs.rename(columns={"y": "x", "std": "x_std", "min": "x_min", "max": "x_max"})
+        xs = xs.rename(columns={"y": "x"} | {f: f"x_{f}" for f in stats[1:]})
         filtered = filter_data(df, y, keys, args)
         ys = aggregate(filtered, keys, args.agg)[keys + stats]
         data = merge_metrics(xs, ys, keys, x, y)
         if data.empty:
             raise ValueError("no results have both metrics of -x and -y")
+        for col in keys:
+            data = fill_empty(data, col)
+        order = order_x_values(list(data[args.along].unique()), args.along, args.where)
+        data = data.iloc[data[args.along].map(order.index).argsort(kind="stable")]
         if args.print_data:
             print(data.to_string(index=False))
-        plot_parametric(data, args, x, y, labels, reference_lines(filtered, args))
+        plot_parametric(data.copy(), args, x, y, labels, reference_lines(filtered, args))
+        if not args.legend_only:
+            tabulate_parametric(data, args, x, y, labels)
+    if not args.legend_only:
+        output_environments(args, cache)
 
 
 ################################################################################
@@ -2811,13 +4196,14 @@ def load_config(
     `fig/{skew}`). A value is also embedded in metrics of `x` and `y` if they have its
     placeholder (e.g., `latency:{op}:0.99`); otherwise, it is added to the conditions. Paths
     of CSV files, labels, and outputs are relative to the directory of the config file.
+    `definitions` is ignored, which is a place to define anchors of YAML.
     """
     config = yaml.safe_load(path.read_text())
     if not isinstance(config, dict) or not isinstance(config.get("figures"), list):
         raise ValueError(f"{path}: a mapping with a list of 'figures' is required")
     base = path.parent
     shared, shared_sections = split_format_options(
-        {k: v for k, v in config.items() if k != "figures"}, str(path)
+        {k: v for k, v in config.items() if k not in ("figures", DEFINITIONS_KEY)}, str(path)
     )
 
     figures = []

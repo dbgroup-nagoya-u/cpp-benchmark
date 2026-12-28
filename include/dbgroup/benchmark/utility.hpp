@@ -29,6 +29,9 @@
 #include <variant>
 #include <vector>
 
+// local sources
+#include "dbgroup/benchmark/component/memory.hpp"
+
 namespace dbgroup::benchmark
 {
 /*############################################################################*
@@ -193,6 +196,27 @@ DoNotOptimize(  //
     const T& value) noexcept
 {
   asm volatile("" : : "r,m"(value) : "memory");
+}
+
+/**
+ * @brief Read the resident set size (RSS) of this process as a baseline of
+ * memory timelines.
+ *
+ * Read it before constructing a benchmark target and give it to
+ * `Builder::SetMemoryBaseline`, so that memory timelines exclude memory used
+ * before the construction (e.g., datasets). This returns freed memory to the
+ * OS before reading the RSS (i.e., `malloc_trim` with glibc) as the benchmarker
+ * does before measurement, so that both are read in the same condition.
+ *
+ * @return The RSS in bytes (zero if it is unavailable, e.g., other than Linux).
+ */
+[[nodiscard]]
+inline auto
+ReadMemoryUsage()  //
+    -> uint64_t
+{
+  component::ReleaseFreeMemory();
+  return component::ReadResidentSize();
 }
 
 }  // namespace dbgroup::benchmark

@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -38,6 +39,7 @@
 // local sources
 #include "dbgroup/benchmark/benchmarker.hpp"
 #include "dbgroup/benchmark/component/worker.hpp"
+#include "dbgroup/benchmark/utility.hpp"
 #include "operation_engine.hpp"
 
 namespace dbgroup::benchmark::test
@@ -50,6 +52,19 @@ using ::std::chrono::milliseconds;
 
 /// @brief The number of threads for testing.
 constexpr size_t kThreadNum = DBGROUP_TEST_THREAD_NUM;
+
+/// @brief A flag for ThreadSanitizer, whose shadow memory inflates the RSS.
+#if defined(__SANITIZE_THREAD__)
+constexpr bool kUseThreadSanitizer = true;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+constexpr bool kUseThreadSanitizer = true;
+#else
+constexpr bool kUseThreadSanitizer = false;
+#endif
+#else
+constexpr bool kUseThreadSanitizer = false;
+#endif
 
 /**
  * @brief A row of CSV outputs.
@@ -152,10 +167,13 @@ class CountingTarget
 
   /**
    * @param sleep_time The duration of sleep in each execution.
+   * @param memory_size The size of memory allocated in preprocessing.
    */
   explicit CountingTarget(  //
-      const milliseconds sleep_time = milliseconds{0})
+      const milliseconds sleep_time = milliseconds{0},
+      const size_t memory_size = 0)
       : sleep_time_{sleep_time}
+      , memory_size_{memory_size}
   {
   }
 
@@ -183,6 +201,7 @@ class CountingTarget
   void
   PreProcess()
   {
+    memory_.assign(memory_size_, 1);  // touch all the pages
   }
 
   auto
@@ -231,6 +250,12 @@ class CountingTarget
   /// @brief The duration of sleep in each execution.
   milliseconds sleep_time_{};
 
+  /// @brief The size of memory allocated in preprocessing.
+  size_t memory_size_{};
+
+  /// @brief Memory allocated in preprocessing.
+  std::vector<char> memory_{};
+
   /// @brief The number of executions.
   std::atomic_size_t exec_num_{};
 };
@@ -251,6 +276,7 @@ class TimelineFixture : public ::testing::Test
 
  protected:
   using Worker = component::Worker<CountingTarget, OperationEngine>;
+  using Segment = typename Worker::Segment;
 
   /*##########################################################################*
    * Constants
@@ -273,6 +299,8 @@ class TimelineFixture : public ::testing::Test
    * @param interval The length of intervals.
    * @param as_csv A flag for outputting results as CSV.
    * @param thread_num The number of worker threads.
+   * @param memory_baseline The RSS before preprocessing (memory timelines are
+   * disabled if empty).
    * @return Outputs to stdout.
    */
   auto
@@ -280,7 +308,8 @@ class TimelineFixture : public ::testing::Test
       CountingTarget& target,
       const milliseconds interval,
       const bool as_csv,
-      const size_t thread_num = kThreadNum)  //
+      const size_t thread_num = kThreadNum,
+      const std::optional<uint64_t> memory_baseline = std::nullopt)  //
       -> std::string
   {
     Builder builder{target, "Bench for testing timelines", op_engine_};
@@ -289,6 +318,9 @@ class TimelineFixture : public ::testing::Test
     builder.SetTimeOut(kTimeOut);
     builder.SetTargetLatency({0.5, 0.99});
     builder.SetTimelineInterval(interval);
+    if (memory_baseline) {
+      builder.SetMemoryBaseline(*memory_baseline);
+    }
     if (as_csv) {
       builder.OutputAsCSV();
     }
@@ -307,16 +339,22 @@ class TimelineFixture : public ::testing::Test
   /**
    * @param target A benchmark target.
    * @param interval The length of intervals.
+   * @param memory_baseline The RSS before preprocessing (memory timelines are
+   * disabled if empty).
    * @return A builder.
    */
   auto
   BuildWithInterval(  //
       CountingTarget& target,
-      const milliseconds interval)  //
+      const milliseconds interval,
+      const std::optional<uint64_t> memory_baseline = std::nullopt)  //
       -> std::unique_ptr<Benchmarker_t>
   {
     Builder builder{target, "Bench for testing timelines", op_engine_};
     builder.SetTimelineInterval(interval);
+    if (memory_baseline) {
+      builder.SetMemoryBaseline(*memory_baseline);
+    }
     return builder.Build();
   }
 
@@ -484,6 +522,72 @@ TEST_F(TimelineFixture, NegativeIntervalIsRejected)
 {
   CountingTarget target{};
   EXPECT_THROW(std::ignore = BuildWithInterval(target, milliseconds{-1}), std::invalid_argument);
+}
+
+TEST_F(TimelineFixture, MemoryTimelineIsNotOutputByDefault)
+{
+  CountingTarget target{};
+  const auto& out = RunAndCapture(target, kInterval, true);
+
+  EXPECT_EQ(out.find("MemoryTimeline"), std::string::npos);
+}
+
+TEST_F(TimelineFixture, MemoryTimelineWithoutTimelinesIsRejected)
+{
+  CountingTarget target{};
+  EXPECT_THROW(std::ignore = BuildWithInterval(target, milliseconds{0}, ReadMemoryUsage()),
+               std::invalid_argument);
+}
+
+TEST_F(TimelineFixture, MemoryTimelineIncludesMemoryOfTargetInCSV)
+{
+  constexpr size_t kMemorySize = 64UL << 20U;  // 64 MiB
+  const auto baseline = ReadMemoryUsage();
+  if (baseline == 0) {
+    GTEST_SKIP() << "The RSS is unavailable on this platform.";
+  }
+
+  CountingTarget target{milliseconds{0}, kMemorySize};
+  const auto& out = RunAndCapture(target, kInterval, true, kThreadNum, baseline);
+
+  const auto& rows = ExtractRows(out, "MemoryTimeline", "RSS");
+  ASSERT_GE(rows.size(), 2UL);
+  const auto sec = std::chrono::duration<double>{kInterval}.count();
+  for (size_t k = 0; k < rows.size(); ++k) {
+    EXPECT_NEAR(std::stod(rows[k].stat), sec * static_cast<double>(k), 1e-9);
+    EXPECT_GE(rows[k].value, static_cast<double>(kMemorySize) * 0.95);
+  }
+}
+
+TEST_F(TimelineFixture, MemoryTimelineExcludesStopwatchesOfWorkers)
+{
+  constexpr milliseconds kShortInterval{1};
+  if (kUseThreadSanitizer) {
+    GTEST_SKIP() << "The shadow memory of ThreadSanitizer is not excluded.";
+  }
+  const auto baseline = ReadMemoryUsage();
+  if (baseline == 0) {
+    GTEST_SKIP() << "The RSS is unavailable on this platform.";
+  }
+
+  // each worker sleeps in each operation, so it allocates a segment for each
+  // interval until the timeout
+  CountingTarget target{milliseconds{1}};
+  const auto& out = RunAndCapture(target, kShortInterval, true, kThreadNum, baseline);
+
+  const auto& rows = ExtractRows(out, "MemoryTimeline", "RSS");
+  ASSERT_GE(rows.size(), 2UL);
+  const auto segment_num = static_cast<double>(kThreadNum * (rows.size() - 1));
+  const auto stopwatches = segment_num * static_cast<double>(sizeof(Segment));
+  EXPECT_LT(rows.back().value - rows.front().value, stopwatches / 2);
+}
+
+TEST_F(TimelineFixture, MemoryTimelineIsOutputInText)
+{
+  CountingTarget target{};
+  const auto& out = RunAndCapture(target, kInterval, false, kThreadNum, ReadMemoryUsage());
+
+  EXPECT_NE(out.find("Memory Timeline [byte]:"), std::string::npos);
 }
 
 }  // namespace dbgroup::benchmark::test

@@ -24,11 +24,18 @@ lexicographical order, and `metric,op,stat,value` output by the binary. Paramete
 options with defaults are varied one at a time, while the others are fixed to their defaults.
 
 Examples:
-  # measure with a config file and output results to a CSV file
+  # measure with a config file and output results to out/raw/config.csv beside it, which is
+  # compressed into config.csv.zst after all the runs are completed
+  %(prog)s ./build/bench config.yaml
+
+  # output results to a given CSV file
   %(prog)s ./build/bench config.yaml -o results.csv
 
   # add results to an existing CSV file (its header must match)
   %(prog)s ./build/bench config.yaml -o results.csv --append
+
+  # resume interrupted measurement with its log (results.csv.log)
+  %(prog)s ./build/bench config.yaml -o results.csv --resume
 
   # show combinations and generated input files without running benchmarks
   %(prog)s ./build/bench config.yaml --dry-run
@@ -45,10 +52,15 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import fcntl
+import hashlib
 import io
 import itertools
+import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,14 +69,29 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, TextIO
+from typing import IO, Any, TextIO
 
 import yaml
+
+from cpp_benchmark_measure.environment import collect_environment, collect_state, find_changes
+
+if sys.version_info >= (3, 14):
+    from compression import zstd
+else:
+    from backports import zstd
 
 DESCRIPTION = __doc__
 
 # keys of a config file other than CLI options of a benchmark binary
 CONFIG_KEYS = {"template", "params", "repeat"}
+
+# the directory of default output files in that of a config file, and a name for standard output
+DEFAULT_OUTPUT_DIR = Path("out/raw")
+STDOUT = "-"
+
+# a suffix added to output files compressed after measurement and their compression level
+COMPRESSED_SUFFIX = ".zst"
+COMPRESSION_LEVEL = 10
 
 # CLI options that cannot be given by config files
 RESERVED_OPTIONS = {
@@ -78,7 +105,7 @@ RESERVED_OPTIONS = {
 }
 
 # CLI options of cpp-benchmark that do not affect performance (not output as columns)
-NON_COLUMN_OPTIONS = {"target_latency", "timeline_interval", "timeout"}
+NON_COLUMN_OPTIONS = {"memory_timeline", "target_latency", "timeline_interval", "timeout"}
 
 # a column of the local date and time when each run starts (e.g., 2026-01-23T12:34:56)
 DATETIME_COLUMN = "datetime"
@@ -484,6 +511,10 @@ class Config:
                 return target.competitors
         return self.competitors
 
+    def restricted(self, factor: str) -> bool:
+        """Return whether only some competitors are measured while a factor is varied."""
+        return set(self.competitors_of(factor)) != set(self.competitors)
+
     def columns(self) -> list[str]:
         """Return columns added by this script in lexicographical order.
 
@@ -509,9 +540,11 @@ def parse_option(name: str, value: Any) -> list[Any]:
     """Return values of a CLI option given by a config file."""
     if isinstance(value, dict):
         return generate_values(name, value)
-    if isinstance(value, list):
-        return as_list(name, value)
-    return [value]
+    values = as_list(name, value) if isinstance(value, list) else [value]
+    nested = [v for v in values if isinstance(v, (list, dict))]
+    if nested:
+        raise ConfigError(f"{name} must be a value or a list of values, not nested: {nested}")
+    return values
 
 
 def parse_option_with_default(name: str, value: Any, column: bool) -> Option:
@@ -703,7 +736,7 @@ class Run:
     labels: list[str]
     content: str | None  # an input file in YAML format (None without templates)
     options: list[tuple[Any, ...]]  # combinations of CLI option values
-    factor: str | None = None  # a varied parameter or CLI option (None without defaults)
+    factor: str | None = None  # a varied parameter or CLI option (None if nothing is varied)
     competitors: list[str] = field(default_factory=list)  # competitors of these combinations
 
 
@@ -737,9 +770,10 @@ def build_runs(config: Config, vary: Collection[str] | None = None) -> list[Run]
 
     Without defaults, all the combinations of values are measured. Otherwise, parameters and
     CLI options with defaults (or those in `vary`) are varied one at a time, while the others
-    are fixed to their defaults; combinations measured before are skipped.
+    are fixed to their defaults; combinations measured before are skipped. If all of them
+    restrict competitors, all the competitors are measured with the defaults first.
     """
-    factors = config.factors
+    factors: list[str | None] = [*config.factors]
     if vary:
         unknown = set(vary) - set(factors)
         if unknown:
@@ -748,6 +782,8 @@ def build_runs(config: Config, vary: Collection[str] | None = None) -> list[Run]
                 f"(available: {factors})"
             )
         factors = [f for f in factors if f in vary]
+    elif factors and all(config.restricted(f) for f in config.factors):
+        factors = [None, *factors]  # otherwise, the other competitors are never measured
     cache: dict[Path, Any] = {}
     contents: dict[tuple[str, ...], str | None] = {}
     measured: set[tuple[tuple[str, ...], tuple[str, ...], str | None]] = set()
@@ -830,10 +866,104 @@ def csv_row(values: list[str]) -> str:
     return buf.getvalue()
 
 
+def compressed_path(path: Path) -> Path:
+    return path.with_name(path.name + COMPRESSED_SUFFIX)
+
+
+def sync_directory(path: Path) -> None:
+    """Make changes of names in a directory persistent."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def file_digest(file: IO[bytes]) -> str:
+    return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def has_prefix(file: IO[bytes], prefix: IO[bytes]) -> bool:
+    """Return True if a file starts with the content of another one."""
+    while block := prefix.read(1 << 20):
+        if file.read(len(block)) != block:
+            return False
+    return True
+
+
+def compress_file(path: Path, contents: str) -> None:
+    """Replace a file with a compressed one after checking that it can be restored.
+
+    An existing compressed file is replaced only if the file starts with all of its content.
+    `contents` describes the file in a note (e.g., `results`).
+    """
+    target = compressed_path(path)
+    temp = target.with_name(target.name + ".tmp")
+    options = {
+        zstd.CompressionParameter.compression_level: COMPRESSION_LEVEL,
+        zstd.CompressionParameter.checksum_flag: 1,
+    }
+    try:
+        if target.exists():
+            with path.open("rb") as src, zstd.open(target, "rb") as previous:
+                if not has_prefix(src, previous):
+                    raise ConfigError(
+                        f"{path} is not compressed because {target} has other {contents}"
+                    )
+        with path.open("rb") as src, temp.open("wb") as dst:
+            with zstd.open(dst, "wb", options=options) as out:
+                shutil.copyfileobj(src, out)
+            dst.flush()
+            os.fsync(dst.fileno())
+        with path.open("rb") as src, zstd.open(temp, "rb") as restored:
+            if file_digest(src) != file_digest(restored):
+                raise ConfigError(f"{path} was not compressed correctly (it is kept as it is)")
+        temp.replace(target)
+        sync_directory(path.parent)
+        path.unlink()
+    except (OSError, EOFError, zstd.ZstdError) as e:
+        raise ConfigError(f"cannot compress {path} (it is kept as it is): {e}") from e
+    finally:
+        temp.unlink(missing_ok=True)
+    log(f"NOTE: {contents} were compressed into {target}")
+
+
+def restore_file(path: Path) -> None:
+    """Restore a file from a compressed one, which is kept until compressed again."""
+    source = compressed_path(path)
+    temp = path.with_name(path.name + ".tmp")
+    try:
+        with zstd.open(source, "rb") as src, temp.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            os.fsync(dst.fileno())
+        temp.replace(path)
+    except (OSError, EOFError, zstd.ZstdError) as e:
+        raise ConfigError(f"cannot decompress {source}: {e}") from e
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def open_output(path: Path | None, header: str, append: bool) -> tuple[TextIO, bool]:
-    """Open an output file, and return it with a flag for writing the header."""
+    """Open an output file, and return it with a flag for writing the header.
+
+    Results are written to standard output if `path` is None. The directory of an output file is
+    created if it does not exist. An output file compressed after the previous measurement is
+    restored to add results.
+    """
     if path is None:
         return sys.stdout, True
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ConfigError(f"cannot create the directory of {path}: {e}") from e
+    if compressed_path(path).exists():
+        if not append:
+            raise ConfigError(
+                f"{compressed_path(path)} already exists; use --append to add results"
+            )
+        if not path.exists() or path.stat().st_size == 0:
+            restore_file(path)
     if path.exists() and path.stat().st_size > 0:
         if not append:
             raise ConfigError(f"{path} already exists; use --append to add results")
@@ -848,14 +978,233 @@ def open_output(path: Path | None, header: str, append: bool) -> tuple[TextIO, b
     return path.open("w"), True
 
 
+################################################################################
+# Logs of measurement
+################################################################################
+
+
+class Journal:
+    """A log of measurement in JSON Lines, with which interrupted measurement is resumed.
+
+    Each measurement starts with a `plan` record, which has the settings that must be the same to
+    resume it. Each run has a `start` record before it, and a `done` or `failed` record after its
+    results are written to the output file. Runs are identified by their numbers in the plan. An
+    `environment` record follows each `plan` and `resume` record, and records of runs have states
+    of the machine, neither of which affects resuming. The log is locked while it is open, so that
+    the same measurement does not run twice. A log compressed after the previous measurement is
+    restored to add records.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._file = self._open()
+        if not is_compressed(path):
+            return
+        try:
+            restore_file(path)  # replaces the locked file, which is empty
+        finally:
+            self._file.close()
+        self._file = self._open()
+
+    def _open(self) -> IO[bytes]:
+        """Open and lock a log, which is created if it does not exist."""
+        while True:
+            try:
+                file = self.path.open("a+b")
+            except OSError as e:
+                raise ConfigError(f"cannot open {self.path}: {e.strerror}") from e
+            try:
+                fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as e:
+                file.close()
+                raise ConfigError(f"{self.path} is used by another measurement") from e
+            # another measurement may have removed the file by compressing it before the lock
+            try:
+                if os.path.samestat(os.fstat(file.fileno()), self.path.stat()):
+                    return file
+            except FileNotFoundError:
+                pass
+            file.close()
+
+    def __enter__(self) -> Journal:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._file.close()
+
+    def drop_torn_record(self) -> None:
+        """Remove the last record if it was not written completely."""
+        self._file.seek(0)
+        content = self._file.read()
+        if not content.endswith(b"\n"):
+            self._file.truncate(content.rfind(b"\n") + 1)
+
+    def write(self, event: str, **fields: Any) -> None:
+        """Add a record, which is kept even if the machine stops after this."""
+        record = {"event": event, "time": current_time(), **fields}
+        self._file.write(json.dumps(record, ensure_ascii=False).encode() + b"\n")
+        self._file.flush()
+        os.fsync(self._file.fileno())
+
+
+@dataclass
+class Progress:
+    """Progress of the last measurement in a log."""
+
+    plan: dict[str, Any]
+    done: set[int] = field(default_factory=set)
+    failed: set[int] = field(default_factory=set)
+    interrupted: dict[str, Any] | None = None  # a `start` record of a run without its end
+    csv_size: int = 0  # the size of the output file without results of the interrupted run
+    environment: dict[str, Any] | None = None  # the last one (None in logs of old versions)
+
+    def summary(self) -> str:
+        total = self.plan["total"]
+        return (
+            f"{total - len(self.done)} of {total} runs remain ({len(self.done)} done, "
+            f"{len(self.failed)} failed, {int(self.interrupted is not None)} interrupted)"
+        )
+
+
+def default_output(config: Path) -> Path:
+    """Return the default output file of a config file (e.g., bin/out/raw/a.csv for bin/a.yaml)."""
+    return config.parent / DEFAULT_OUTPUT_DIR / f"{config.stem}.csv"
+
+
+def journal_path(output: Path) -> Path:
+    return output.with_name(output.name + ".log")
+
+
+def is_compressed(path: Path) -> bool:
+    """Return True if only a compressed file has contents (an empty log may be left by errors)."""
+    return compressed_path(path).exists() and not (path.exists() and path.stat().st_size > 0)
+
+
+def load_progress(path: Path) -> Progress | None:
+    """Read progress of the last measurement in a log (None without measurement)."""
+    source = compressed_path(path) if is_compressed(path) else path
+    try:
+        with zstd.open(source, "rb") if source != path else path.open("rb") as f:
+            content = f.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, EOFError, zstd.ZstdError) as e:
+        raise ConfigError(f"cannot read {source}: {e}") from e
+    progress = None
+    try:
+        for line in content.split(b"\n")[:-1]:  # without a record not written completely
+            record = json.loads(line)
+            event = record["event"]
+            if event == "plan":
+                progress = Progress(record, csv_size=record["csv_size"])
+            elif progress is None:
+                raise ValueError("no plan")
+            elif event == "start":
+                progress.interrupted = record
+                progress.failed.discard(record["run"])
+            elif event in ("done", "failed"):
+                (progress.done if event == "done" else progress.failed).add(record["run"])
+                progress.interrupted = None
+                progress.csv_size = record["csv_size"]
+            elif event == "resume":
+                progress.interrupted = None  # its results were removed
+            elif event == "environment":
+                progress.environment = record["environment"]
+    except (ValueError, KeyError, TypeError) as e:
+        raise ConfigError(f"{path} is not a valid log of measurement: {e}") from e
+    return progress
+
+
+def make_plan(bench_bin: Path, config: Config, runs: list[Run]) -> dict[str, Any]:
+    """Return settings that must be the same to resume measurement."""
+    combinations = hashlib.sha256()
+    names = [o.name for o in config.options]
+    for run in runs:
+        options = [[format_value(v) for v in values] for values in run.options]
+        combination = [run.labels, run.content, names, options, run.competitors]
+        combinations.update(json.dumps(combination).encode() + b"\n")
+    with bench_bin.open("rb") as f:
+        binary = hashlib.file_digest(f, "sha256").hexdigest()
+    return {
+        "total": sum(config.run_count(r) for r in runs),
+        "repeat": config.repeat,
+        "cpus": available_cpus(),
+        "columns": config.header(),
+        "combinations": combinations.hexdigest(),
+        "binary": binary,
+    }
+
+
+def check_plan(path: Path, progress: Progress, plan: dict[str, Any]) -> None:
+    """Check that settings are the same as those of the measurement to be resumed."""
+    different = {k for k, v in plan.items() if progress.plan.get(k) != v}
+    if not different:
+        return
+    reasons = []
+    if "binary" in different:
+        reasons.append("the benchmark binary was changed")
+    if "cpus" in different:
+        reasons.append(
+            f"the number of available CPUs was {progress.plan.get('cpus')} but is {plan['cpus']}"
+        )
+    if different - {"binary", "cpus"}:
+        reasons.append(
+            "parameters were changed (by the config file, its template, --vary, or --set)"
+        )
+    raise ConfigError(
+        f"cannot resume the measurement in {path}:\n  "
+        + "\n  ".join(reasons)
+        + f"\n  previous arguments: {shlex.join(progress.plan.get('args', []))}"
+    )
+
+
+def check_output(path: Path, progress: Progress) -> int:
+    """Check that an output file has the results in a log, and return the size to be kept.
+
+    Rows after the size must be those of the interrupted run, which are removed to run it again.
+    """
+    try:
+        with path.open("rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(min(size, progress.csv_size))
+            rest = f.read()
+    except OSError as e:
+        raise ConfigError(f"cannot read {path}: {e.strerror}") from e
+    valid = size >= progress.csv_size
+    if rest:
+        record = progress.interrupted
+        prefix = f"{record['prefix']},".encode() if record else b""
+        *rows, last = rest.split(b"\n")
+        valid = record is not None and all(row.startswith(prefix) for row in rows)
+        valid = valid and (last.startswith(prefix) or prefix.startswith(last))
+    if not valid:
+        raise ConfigError(f"cannot resume: {path} was changed after the measurement in its log")
+    return progress.csv_size
+
+
+################################################################################
+# Measurement
+################################################################################
+
+
+def current_time() -> str:
+    """Return the local date and time in seconds (e.g., 2026-01-23T12:34:56)."""
+    return datetime.now().isoformat(timespec="seconds")
+
+
 def measure(
     bench_bin: Path,
     config: Config,
     runs: list[Run],
     out: TextIO,
     log: Callable[[str], None],
+    journal: Journal | None = None,
+    done: Collection[int] = (),
 ) -> int:
-    """Run benchmarks and output their results, and return the number of failed runs."""
+    """Run benchmarks and output their results, and return the number of failed runs.
+
+    Runs are recorded in `journal` (if any), and those in `done` are skipped.
+    """
     spec = config.profile.competitors
     total = sum(config.run_count(r) for r in runs)
     names = [p.name for p in config.params]
@@ -892,18 +1241,35 @@ def measure(
                 changed = [f"{o.name}={v}" for o, v in options if o.name in swept]
                 for _ in range(config.repeat):
                     count += 1
-                    now = datetime.now().isoformat(timespec="seconds")
+                    if count in done:
+                        continue
+                    now = current_time()
                     prefix = csv_row([now, *row])
+                    if journal:
+                        journal.write("start", run=count, prefix=prefix, state=collect_state())
                     log(" ".join([f"[{count}/{total}]", now, *conditions, *selected, *changed]))
                     result = subprocess.run(cmd, stdout=subprocess.PIPE, text=True)
                     if result.returncode != 0:
                         failed += 1
                         log(f"ERROR: exit status {result.returncode}: {' '.join(cmd)}")
+                        if journal:
+                            size = os.fstat(out.fileno()).st_size
+                            journal.write(
+                                "failed",
+                                run=count,
+                                status=result.returncode,
+                                csv_size=size,
+                                state=collect_state(),
+                            )
                         continue
                     for line in result.stdout.splitlines():
                         if line:
                             out.write(f"{prefix},{line}\n")
                     out.flush()
+                    if journal:
+                        os.fsync(out.fileno())  # results must be kept if they are in the log
+                        size = os.fstat(out.fileno()).st_size
+                        journal.write("done", run=count, csv_size=size, state=collect_state())
     return failed
 
 
@@ -935,6 +1301,9 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
             counts.append(f"{len(config.competitors)} competitors")
         counts.append(f"{config.repeat} repeats")
         print(f"# {' x '.join(counts)} = {total} runs")
+    if config.factors and any(r.factor is None for r in runs):
+        n = sum(config.run_count(r) for r in runs if r.factor is None)
+        print(f"# defaults of all the competitors: {n} runs")
     for factor in config.factors:
         if any(r.factor == factor for r in runs):
             n = sum(config.run_count(r) for r in runs if r.factor == factor)
@@ -965,6 +1334,8 @@ def show_plan(config: Config, runs: list[Run], header: str) -> None:
         print(f"---\n# {conditions or 'no parameters'}")
         if run.factor is not None:
             print(f"# varying {run.factor}")
+        elif config.factors:
+            print("# defaults of all the competitors")
         if run.competitors != config.competitors:
             print(f"# competitors: {', '.join(run.competitors)}")
         for i, o in enumerate(config.options):
@@ -989,12 +1360,24 @@ def build_parser(profile: Profile) -> argparse.ArgumentParser:
     parser.add_argument("bench_bin", type=Path, help="a benchmark binary")
     parser.add_argument("config", type=Path, help="a config file of measurement")
     parser.add_argument(
-        "-o", "--output", type=Path, help="an output CSV file (default: standard output)"
+        "-o",
+        "--output",
+        type=Path,
+        help=f"an output CSV file (default: {DEFAULT_OUTPUT_DIR}/<name of the config file>.csv in "
+        "the directory of the config file), which is compressed into "
+        f"<output>{COMPRESSED_SUFFIX} with its log after all the runs are completed; "
+        f"'{STDOUT}' outputs results to standard output without a log",
     )
     parser.add_argument(
         "--append",
         action="store_true",
         help="add results to an existing output file without its header",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="resume interrupted measurement with the log of an output file (<output>.log), "
+        "skipping completed runs; the other arguments must be the same",
     )
     parser.add_argument(
         "--vary",
@@ -1027,6 +1410,114 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
+def start(
+    bench_bin: Path,
+    config: Config,
+    runs: list[Run],
+    output: Path | None,
+    append: bool,
+    argv: list[str],
+) -> int:
+    """Start measurement, and return the number of failed runs.
+
+    Runs are logged beside an output file unless it is a special one (e.g., /dev/null).
+    """
+    header = csv_row(config.header())
+    out, write_header = open_output(output, header, append)
+    try:
+        if output is None or not output.is_file():
+            out.write(header + "\n")
+            out.flush()
+            return measure(bench_bin, config, runs, out, log)
+        log(f"NOTE: results are output to {output}")
+        with Journal(journal_path(output)) as journal:
+            if not write_header:
+                previous = load_progress(journal.path)
+                if previous and len(previous.done) < previous.plan["total"]:
+                    log(f"NOTE: abandoning the previous measurement: {previous.summary()}")
+            journal.drop_torn_record()
+            plan = make_plan(bench_bin, config, runs)
+            if write_header:
+                out.write(header + "\n")
+                out.flush()
+            size = os.fstat(out.fileno()).st_size
+            journal.write("plan", **plan, args=argv, csv_size=size)
+            journal.write("environment", environment=collect_environment())
+            failed = measure(bench_bin, config, runs, out, log, journal)
+            finish_files(output, failed)
+            return failed
+    finally:
+        if out is not sys.stdout:
+            out.close()
+
+
+def compress_files(output: Path) -> None:
+    """Compress an output file and its log, which must be locked, unless already compressed."""
+    for path, contents in ((output, "results"), (journal_path(output), "logs")):
+        if path.exists():
+            compress_file(path, contents)
+
+
+def finish_files(output: Path, failed: int) -> None:
+    """Compress an output file and its log unless some runs failed, which `--resume` runs again."""
+    if failed == 0:
+        compress_files(output)
+    else:
+        log(f"NOTE: {output} is not compressed because of failed runs (--resume runs them again)")
+
+
+def prepare_resume(output: Path, plan: dict[str, Any]) -> tuple[Progress, int]:
+    """Return progress of measurement to be resumed and the size of its output file to be kept."""
+    path = journal_path(output)
+    progress = load_progress(path)
+    if progress is None:
+        raise ConfigError(f"cannot resume without a log of measurement: {path}")
+    check_plan(path, progress, plan)
+    completed = len(progress.done) == plan["total"]
+    if completed and not output.exists() and compressed_path(output).exists():
+        return progress, progress.csv_size  # already compressed
+    return progress, check_output(output, progress)
+
+
+def resume(
+    bench_bin: Path,
+    config: Config,
+    runs: list[Run],
+    output: Path,
+) -> int:
+    """Resume interrupted measurement, and return the number of failed runs."""
+    plan = make_plan(bench_bin, config, runs)
+    # check files before opening them, which may create or restore a log
+    progress, _ = prepare_resume(output, plan)
+    if (
+        len(progress.done) == plan["total"]
+        and not output.exists()
+        and is_compressed(journal_path(output))
+    ):
+        log(f"NOTE: nothing to resume in {output}: {progress.summary()}")
+        return 0
+    with Journal(journal_path(output)) as journal:
+        progress, size = prepare_resume(output, plan)  # no longer changed by the others
+        log(f"NOTE: resuming {output}: {progress.summary()}")
+        if len(progress.done) == plan["total"]:
+            compress_files(output)  # interrupted before or during compression
+            return 0
+        journal.drop_torn_record()
+        with output.open("a") as out:
+            out.truncate(size)  # remove results of the interrupted run
+            os.fsync(out.fileno())
+            journal.write("resume")
+            environment = collect_environment()
+            journal.write("environment", environment=environment)
+            if progress.environment is not None:
+                changes = find_changes(progress.environment, environment)
+                if changes:
+                    log(f"NOTE: the environment was changed: {', '.join(changes)}")
+            failed = measure(bench_bin, config, runs, out, log, journal, progress.done)
+            finish_files(output, failed)
+            return failed
+
+
 def main(
     argv: list[str] | None = None,
     profile: Profile | None = None,
@@ -1037,9 +1528,19 @@ def main(
     """
     profile = profile or Profile()
     parser = build_parser(profile)
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    if args.append and args.output is None:
-        parser.error("--append requires -o")
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(argv)
+    if args.output is None:
+        args.output = default_output(args.config)
+    elif str(args.output) == STDOUT:
+        args.output = None
+    for name in ("append", "resume"):
+        if getattr(args, name) and args.output is None:
+            parser.error(f"--{name} requires an output file")
+    if args.output is not None and args.output.suffix == COMPRESSED_SUFFIX:
+        args.output = args.output.with_suffix("")  # compressed after measurement
+    if args.append and args.resume:
+        parser.error("--append and --resume cannot be used together")
     try:
         if not args.bench_bin.is_file():
             raise ConfigError(f"no benchmark binary: {args.bench_bin}")
@@ -1049,23 +1550,21 @@ def main(
         runs = build_runs(config, args.vary)
         header = csv_row(config.header())
         if args.dry_run:
+            print(f"# output: {args.output or 'standard output'}")
             show_plan(config, runs, header)
+            if args.resume:
+                progress, _ = prepare_resume(args.output, make_plan(args.bench_bin, config, runs))
+                print(f"---\n# resuming: {progress.summary()}")
             return 0
-
-        out, write_header = open_output(args.output, header, args.append)
-        try:
-            if write_header:
-                out.write(header + "\n")
-                out.flush()
-            failed = measure(args.bench_bin, config, runs, out, log)
-        finally:
-            if out is not sys.stdout:
-                out.close()
+        if args.resume:
+            failed = resume(args.bench_bin, config, runs, args.output)
+        else:
+            failed = start(args.bench_bin, config, runs, args.output, args.append, list(argv))
     except (ConfigError, yaml.YAMLError) as e:
         log(f"ERROR: {e}")
         return 1
     except KeyboardInterrupt:
-        log("ERROR: interrupted")
+        log(f"ERROR: interrupted{' (--resume runs the rest)' if args.output else ''}")
         return 130
     if failed > 0:
         log(f"ERROR: {failed} runs failed")

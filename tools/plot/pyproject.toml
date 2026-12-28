@@ -4,14 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cpp-benchmark-plot"
-version = "0.6.0"
+version = "0.7.0"
 description = "Plot results of benchmarks with cpp-benchmark as SVG or PDF figures"
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
+  "backports.zstd; python_version < '3.14'",
   "fonttools",
-  "matplotlib>=3.7",
+  "matplotlib>=3.11",
   "numpy",
   "pandas",
   "pyyaml",

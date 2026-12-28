@@ -3,6 +3,7 @@
 [![Ubuntu 26.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_26.yaml) [![Ubuntu 24.04](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/ubuntu_24.yaml) [![macOS](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml/badge.svg?branch=main)](https://github.com/dbgroup-nagoya-u/cpp-benchmark/actions/workflows/mac.yaml)
 
 - [Build](#build)
+    - [Supported Platforms](#supported-platforms)
     - [Prerequisites](#prerequisites)
     - [Build Options](#build-options)
     - [Build and Run Unit Tests](#build-and-run-unit-tests)
@@ -12,6 +13,7 @@
     - [Preventing Compiler Optimizations](#preventing-compiler-optimizations)
     - [Outputting Additional Metrics](#outputting-additional-metrics)
     - [Outputting Timelines](#outputting-timelines)
+    - [Outputting Memory Timelines](#outputting-memory-timelines)
     - [Excluding Warm-up Phases](#excluding-warm-up-phases)
     - [Pinning Worker Threads](#pinning-worker-threads)
     - [Executing Operations in Parallel without Measurement](#executing-operations-in-parallel-without-measurement)
@@ -22,6 +24,15 @@
 - [Acknowledgments](#acknowledgments)
 
 ## Build
+
+### Supported Platforms
+
+This library primarily targets Linux (Ubuntu 24.04 and later), on which all the features are available. It also builds and runs on macOS, but Linux-specific features are disabled there instead of causing errors:
+
+- [Pinning worker threads](#pinning-worker-threads): workers are not pinned because the CPU topology is unavailable.
+- [Outputting memory timelines](#outputting-memory-timelines): the RSS is regarded as zero, and freed memory is not returned to the OS before reading it.
+
+New features may also be Linux-specific in the same manner.
 
 ### Prerequisites
 
@@ -48,6 +59,9 @@ CMake fetches the other dependencies during the configuration: [cpp-utility](htt
 
 - `CPP_BENCH_BUILD_TESTS`: build unit tests for this repository if `ON` (default: `OFF`).
 - `DBGROUP_TEST_THREAD_NUM`: the maximum number of threads to perform unit tests (default `2`).
+- `CPP_BENCH_TEST_SANITIZER`: sanitizers for unit tests and their dependencies (default: `none`).
+    - `thread`: use ThreadSanitizer.
+    - `address`: use AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ### Build and Run Unit Tests
 
@@ -95,6 +109,7 @@ If `CPP_BENCH_BUILD_ABSL_FLAGS` is `ON`, `dbgroup::cpp_bench_absl` (declared in 
 | `--timeline_interval` | `0` (disabled; truncated to milliseconds) | `SetTimelineInterval` |
 | `--target_latency` | `kDefaultTargetLatency` | `SetTargetLatency` |
 | `--csv` | `false` | `OutputAsCSV` |
+| `--memory_timeline` | `false` (requires `--timeline_interval`) | `SetMemoryBaseline` |
 
 ```cmake
 set(CPP_BENCH_BUILD_ABSL_FLAGS ON)
@@ -114,9 +129,12 @@ main(int argc, char *argv[])  //
 {
   ::dbgroup::benchmark::flags::AddFlagsToHelp();  // show the options with --help
   absl::ParseCommandLine(argc, argv);
+  ::dbgroup::benchmark::flags::ValidateFlags();  // check combinations of the options
 
+  const auto baseline = ::dbgroup::benchmark::flags::ReadMemoryBaseline();  // before construction
+  Target target{};
   Builder builder{target, "Bench name", op_engine};
-  ::dbgroup::benchmark::flags::ApplyFlags(builder);  // set all the options
+  ::dbgroup::benchmark::flags::ApplyFlags(builder, baseline);  // set all the options
   builder.Build()->Run();
   return 0;
 }
@@ -124,6 +142,8 @@ main(int argc, char *argv[])  //
 
 - Accessors such as `GetThreadNum` and `GetRandomSeed` return each option for other uses (e.g., `GetThreadNum` for `ExecuteInParallel`). `GetThreadNum` and `ApplyFlags` extend the maximum number of threads in `IDManager` as `ParseThreadNum` does, because Abseil Flags does not parse default values.
 - Abseil Flags shows only the options defined in the main source file with `--help` by default. `AddFlagsToHelp` adds those of this library while keeping the other settings of `absl::FlagsUsageConfig`.
+- Abseil Flags checks each option separately. `ValidateFlags` checks combinations of the options (e.g., `--memory_timeline` without `--timeline_interval`), and outputs an error message and exits with `EXIT_FAILURE` if any is invalid, as Abseil Flags does for invalid values.
+- `ReadMemoryBaseline` reads a baseline of [memory timelines](#outputting-memory-timelines) only if `--memory_timeline` is given (otherwise, it returns `std::nullopt`), so call it before constructing a target and give the result to `ApplyFlags`. `ApplyFlags` throws `std::invalid_argument` if `--memory_timeline` is given without a baseline.
 
 ### Preventing Compiler Optimizations
 
@@ -197,6 +217,39 @@ FirstWorkerEnd,Total,Time,10.001
 - The time when the first worker finished (i.e., ran out of operations or stopped by a timeout) is also output in seconds from the start of measurement. After that, the remaining workers run with lower contention, so throughput may rise at the end of timelines (see `Termination` in [Definitions of Measured Values](#definitions-of-measured-values)). Workers without operations are ignored.
 - Timelines in CSV format can be plotted over time by [`tools/plot`](tools/plot) with `-x time` (and results for each phase with `-x phase`), where `--trim-tail` removes intervals after the first worker finished.
 - Each worker keeps stopwatches (about 16 KiB each) for each operation type and interval, so memory usage grows with the length of benchmarks (e.g., about 100 MiB per worker for 11 operation types and 600 intervals).
+
+### Outputting Memory Timelines
+
+`Builder::SetMemoryBaseline` outputs memory usage of a benchmark target for each interval of timelines, which is useful for observing its growth during a benchmark (e.g., in workloads with inserts). Read the resident set size (RSS) of the process by `dbgroup::benchmark::ReadMemoryUsage` (declared in `dbgroup/benchmark/utility.hpp`) before constructing a target, and give it as a baseline to exclude memory used before the construction (e.g., datasets and operations).
+
+```cpp
+const auto baseline = ::dbgroup::benchmark::ReadMemoryUsage();  // before construction
+Target target{};
+target.Construct(...);  // e.g., loading records in bulk
+
+Builder builder{target, "Target", op_engine};
+builder.SetTimelineInterval(std::chrono::milliseconds{100});  // required
+builder.SetMemoryBaseline(baseline);
+builder.Build()->Run();
+```
+
+```text
+Memory Timeline [byte]:
+     0.000 s:     1,610,612,736
+     0.100 s:     1,611,137,024
+  ...
+```
+
+```csv
+MemoryTimeline,RSS,0.000,1610612736
+MemoryTimeline,RSS,0.100,1611137024
+```
+
+- The main thread reads the RSS at the start of measurement and the end of each interval until all the workers finish or the timeout, and outputs it in bytes after subtracting the baseline and the stopwatches allocated by workers for each interval (see above). The third column in CSV format is the time in seconds from the start of measurement.
+- Values are approximate: the RSS includes memory allocated by workers other than stopwatches (e.g., their stacks and thread-local data of targets) and that kept by allocators for reuse. To reduce the latter, both `ReadMemoryUsage` and the benchmarker before measurement return freed memory to the OS if possible (i.e., `malloc_trim` with glibc), so that temporary memory for the construction is excluded. Values may be negative if memory used before the construction is released.
+- `Builder::Build` throws `std::invalid_argument` if timelines are disabled. On platforms without `/proc/self/statm` (e.g., macOS), the RSS is regarded as zero.
+- With [Abseil Flags](#defining-common-command-line-options-by-abseil-flags), `--memory_timeline` enables memory timelines through `ReadMemoryBaseline` and `ApplyFlags`.
+- [cpp-benchmark-plot](tools/plot) draws memory timelines in CSV format by `-y rss -x time`.
 
 ### Excluding Warm-up Phases
 
@@ -298,7 +351,7 @@ This benchmarker is designed to compare the relative performance of operations w
 
 ## Plotting Results
 
-[`tools/plot`](tools/plot) provides a Python package to convert results in CSV format (`--csv`) into SVG or PDF figures for slides and papers. See [its README](tools/plot/README.md) for details.
+[`tools/plot`](tools/plot) provides a Python package to convert results in CSV format (`--csv`) into SVG or PDF figures for slides and papers with tables of their statistics (CSV and Markdown). See [its README](tools/plot/README.md) for details.
 
 ## Acknowledgments
 

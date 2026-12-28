@@ -3,6 +3,12 @@ enabledFileTypes:
   "*": true
   ignore: false
 useGitignore: true
+ignorePaths:
+  - .clang-format
+  - .clang-tidy
+  - .gitignore
+  - .vscode
+  - cspell.yaml
 ignoreRegExpList:
   # include directives (e.g., `#include <cstddef>`)
   - "/#include\\s*[<\"][^>\"]*[>\"]/g"
@@ -51,6 +57,7 @@ overrides:
       - glyf
       - Gops
       - handlelength
+      - hatchcolor
       - hline
       - hlines
       - hmtx
@@ -62,6 +69,7 @@ overrides:
       - linuxlibertine
       - loca
       - logx
+      - lscpu
       - markeredgewidth
       - markerfacecolor
       - markersize
@@ -77,7 +85,9 @@ overrides:
       - ncol
       - numpy
       - Okabe
+      - OMCS
       - PACMMOD
+      - pstate
       - pyproject
       - pyyaml
       - rcdefaults
@@ -119,19 +129,37 @@ overrides:
   - filename: "tools/measure/**"
     # cspell:disable
     words:
+      - cmdline
+      - coretemp
+      - cpufreq
+      - cpuinfo
+      - cpulist
       - cpus
       - flagfile
+      - freedesktop
       - fromenv
+      - GLIBC
+      - GOMP
       - helpfull
+      - Hugepagesize
+      - hwmon
+      - JEMALLOC
+      - lscpu
+      - meminfo
+      - MIMALLOC
       - pathlib
+      - pstate
       - pyproject
       - pyyaml
       - setuptools
       - strerror
+      - swappiness
+      - TCMALLOC
       - timespec
       - tryfromenv
       - undefok
       - venv
+      - zenpower
     # cspell:enable
 words:
   - absl
@@ -151,6 +179,7 @@ words:
   - ONLN
   - pipx
   - setarch
+  - statm
   - STREQUAL
   - taskset
   - zipf
