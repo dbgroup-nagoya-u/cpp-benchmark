@@ -277,7 +277,7 @@ def load_template(path: Path):
 PROFILE = Profile(
     description=__doc__,  # the help of the wrapper script (`%(prog)s` gives its name)
     competitors=Competitors(  # competitors selected by boolean flags (e.g., `--b_tree`)
-        key="competitors",  # a key in config files (e.g., `competitors: [b_tree, art]`)
+        key="competitors",  # a key in config files (e.g., `competitors: [b_tree, bw_tree]`)
         column="impl",  # a CSV column of competitors
         list_flag="list_competitors",  # a flag listing available competitors (optional)
     ),

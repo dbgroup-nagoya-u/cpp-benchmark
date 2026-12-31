@@ -74,7 +74,6 @@ overrides:
       - markerfacecolor
       - markersize
       - markevery
-      - masstree
       - mathdefault
       - mathtext
       - matplotlib
@@ -85,7 +84,6 @@ overrides:
       - ncol
       - numpy
       - Okabe
-      - OMCS
       - PACMMOD
       - pstate
       - pyproject
@@ -116,7 +114,6 @@ overrides:
       - xticks
       - xunit
       - xytext
-      - yakushima
       - yerr
       - ylabel
       - ylim

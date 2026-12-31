@@ -1332,7 +1332,7 @@ def apply_conditions(
     df: pd.DataFrame,
     conditions: list[str],
 ) -> pd.DataFrame:
-    """Select rows that satisfy conditions such as `thread=8` or `impl=b-tree,masstree`.
+    """Select rows that satisfy conditions such as `thread=8` or `impl=b_tree,bw_tree`.
 
     A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
     or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
@@ -1694,7 +1694,7 @@ def order_x_values(
     """Order values of `-x` or `--along`.
 
     Numbers are in ascending order. Operations and texts are in the order listed by `--where`
-    (e.g., `dataset=uniform,imdb`). Operations not listed follow in order of appearance in the
+    (e.g., `dataset=uniform,normal`). Operations not listed follow in order of appearance in the
     input files, and texts not listed follow in ascending order, where numbers in them precede the
     others (e.g., `4`, `16`, and `max`). An empty value of `--along` is the last one unless listed.
     """
