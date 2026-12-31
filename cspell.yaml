@@ -33,14 +33,18 @@ overrides:
       - acmart
       - addfont
       - allclose
+      - arrowprops
+      - arrowstyle
       - axhline
       - axisbelow
       - axvline
+      - borderpad
       - boxprops
       - boxstyle
       - cachedir
       - capprops
       - coeff
+      - coeffs
       - columnspacing
       - cpus
       - edgecolor
@@ -62,7 +66,9 @@ overrides:
       - hlines
       - hmtx
       - Kops
+      - labelpad
       - labelsize
+      - labelspacing
       - Libertinus
       - linestyle
       - LINESTYLES
@@ -70,6 +76,7 @@ overrides:
       - loca
       - logx
       - lscpu
+      - majorticklocs
       - markeredgewidth
       - markerfacecolor
       - markersize
@@ -82,7 +89,11 @@ overrides:
       - medianprops
       - minmax
       - ncol
+      - newaxis
+      - nolegend
+      - notsupported
       - numpy
+      - numticks
       - Okabe
       - PACMMOD
       - pstate
@@ -127,6 +138,8 @@ overrides:
   - filename: "tools/measure/**"
     # cspell:disable
     words:
+      - Bogo
+      - clocksource
       - cmdline
       - coretemp
       - cpufreq
@@ -136,9 +149,13 @@ overrides:
       - flagfile
       - freedesktop
       - fromenv
+      - fstat
+      - getloadavg
+      - getpriority
       - GLIBC
       - GOMP
       - helpfull
+      - hugepage
       - Hugepagesize
       - hwmon
       - JEMALLOC
@@ -146,18 +163,22 @@ overrides:
       - meminfo
       - MIMALLOC
       - pathlib
+      - PRIO
       - pstate
       - pyproject
       - pyyaml
+      - RDONLY
       - setuptools
       - strerror
       - swappiness
       - TCMALLOC
       - timespec
       - tryfromenv
+      - TUNABLES
       - undefok
       - venv
       - zenpower
+      - zstdcat
     # cspell:enable
 words:
   - absl
@@ -182,3 +203,5 @@ words:
   - STREQUAL
   - taskset
   - zipf
+  - Zstandard
+  - zstd

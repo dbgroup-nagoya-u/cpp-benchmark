@@ -2136,6 +2136,38 @@ def categorical_position(
     )
 
 
+def place_x_limits(
+    args: argparse.Namespace,
+    x_values: list[Any],
+    nines: bool,
+) -> argparse.Namespace:
+    """Return arguments with `--xmin` and `--xmax` converted into positions on the x-axis.
+
+    This is for x-axes whose positions differ from x values. Limits are percentiles on a "nines"
+    scale (`nines`). Otherwise, x values are at regular intervals, and those in the limits are
+    drawn.
+    """
+    low, high = args.xmin, args.xmax
+    if low is None and high is None:
+        return args
+    if nines:
+        if any(v is not None and not 0 <= v < 1 for v in (low, high)):
+            raise ValueError("--xmin and --xmax require percentiles in [0, 1)")
+        low, high = (None if v is None else -math.log10(1 - v) for v in (low, high))
+    else:
+        if any(isinstance(v, str) for v in x_values):
+            raise ValueError(f"--xmin and --xmax require numeric values of -x {args.x}")
+        kept = [
+            i
+            for i, v in enumerate(x_values)
+            if (low is None or v >= low) and (high is None or v <= high)
+        ]
+        if not kept:
+            raise ValueError("no x values are in the range given by --xmin and --xmax")
+        low, high = kept[0] - 0.5, kept[-1] + 0.5
+    return argparse.Namespace(**{**vars(args), "xmin": low, "xmax": high})
+
+
 def format_clipped(
     value: float,
 ) -> str:
@@ -2360,6 +2392,17 @@ def put_ticks(
         axis.set_major_formatter(FuncFormatter(lambda value, _: format_value(value)))
 
 
+def in_limits(
+    value: float,
+    low: float | None,
+    high: float | None,
+) -> bool:
+    """Return True if a value is in given limits except for rounding errors."""
+    return (low is None or value >= low or math.isclose(value, low)) and (
+        high is None or value <= high or math.isclose(value, high)
+    )
+
+
 def check_tick_range(
     name: str,
     positions: Sequence[float],
@@ -2369,7 +2412,7 @@ def check_tick_range(
     """Raise an error if positions of given ticks are out of given limits of an axis."""
     low, high = getattr(args, f"{name}min"), getattr(args, f"{name}max")
     for position, value in zip(positions, values, strict=True):
-        if (low is not None and position < low) or (high is not None and position > high):
+        if not in_limits(position, low, high):
             raise ValueError(
                 f"--{name}ticks {format_value(value)} is out of the range of the {name}-axis "
                 f"given by --{name}min and --{name}max"
@@ -2396,11 +2439,7 @@ class XTicks:
         high: float | None,
     ) -> XTicks:
         """Return ticks in given limits, because ticks out of them extend the axis."""
-        kept = [
-            i
-            for i, p in enumerate(self.positions)
-            if (low is None or p >= low) and (high is None or p <= high)
-        ]
+        kept = [i for i, p in enumerate(self.positions) if in_limits(p, low, high)]
         if not kept:
             raise ValueError("no x values are in the range given by --xmin and --xmax")
         return XTicks(
@@ -3138,6 +3177,8 @@ def plot(
         position = {v: v for v in x_values}
     else:
         position = {v: i for i, v in enumerate(x_values)}
+    if nines or not numeric_x:
+        args = place_x_limits(args, x_values, nines)
 
     bar_width = 0.8 / len(series_values)
     proxies = []  # legend handles for bars colored by x values and boxes
@@ -3889,8 +3930,8 @@ def build_parser(
         help=f"with -x {TIME}, remove intervals after the first worker finished (i.e., with "
         "lower contention)",
     )
-    parser.add_argument("--xmin", type=float, help="the minimum of the x-axis")
-    parser.add_argument("--xmax", type=float, help="the maximum of the x-axis")
+    parser.add_argument("--xmin", type=float, help="the minimum of the x-axis in values of -x")
+    parser.add_argument("--xmax", type=float, help="the maximum of the x-axis in values of -x")
     parser.add_argument("--ymin", type=float, help="the minimum of the y-axis")
     parser.add_argument("--ymax", type=float, help="the maximum of the y-axis")
     parser.add_argument("--xunit", help="a unit of the x-axis with --along (e.g., Mops/s)")
