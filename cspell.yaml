@@ -119,6 +119,7 @@ overrides:
       - ylim
       - yscale
       - ytick
+      - yticks
       - yunit
       - zorder
     # cspell:enable

@@ -921,6 +921,15 @@ def parse_line_value(
     raise argparse.ArgumentTypeError(f"a number or $COL is required: {text}")
 
 
+def parse_tick(
+    text: str,
+) -> float:
+    """Parse a value of a tick on an axis of a metric."""
+    if is_number(text) and math.isfinite(float(text)):
+        return float(text)
+    raise argparse.ArgumentTypeError(f"a number is required: {text}")
+
+
 def parse_box_quantiles(
     text: str,
 ) -> list[float]:
@@ -2269,10 +2278,12 @@ def fill_log_ticks(
     of having finer labels (e.g., 1.1 and 1.2), which look like those of linear axes and
     exaggerate small differences. Axes with other bases are left as they are.
 
-    Labels are plain numbers (e.g., 0.5, 1, and 2) if all the ticks are in
-    `PLAIN_LOG_TICK_RANGE`. Otherwise, they are written in scientific notation (e.g., 2×10^4) as
-    matplotlib does for powers.
+    Labels are plain numbers (e.g., 0.5, 1, and 2) or written in scientific notation (e.g.,
+    2×10^4) as matplotlib does for powers (see `log_tick_formatter`). Ticks given by `--xticks`
+    or `--yticks` are kept.
     """
+    if getattr(args, f"{name}ticks") is not None:
+        return
     axis = getattr(ax, f"{name}axis")
     if axis.get_scale() != "log" or axis.get_transform().base != 10:
         return
@@ -2294,6 +2305,18 @@ def fill_log_ticks(
                 file=sys.stderr,
             )
         ticks = thin_log_ticks(multiples, ticks) if multiples else []
+    axis.set_major_locator(FixedLocator(ticks))
+    axis.set_major_formatter(log_tick_formatter(ticks))
+
+
+def log_tick_formatter(
+    ticks: list[float],
+) -> FuncFormatter:
+    """Return a formatter of ticks on a log10-scale axis.
+
+    Labels are plain numbers if all the ticks are in `PLAIN_LOG_TICK_RANGE`. Otherwise, they are
+    written in scientific notation.
+    """
     plain = all(PLAIN_LOG_TICK_RANGE[0] <= t <= PLAIN_LOG_TICK_RANGE[1] for t in ticks)
 
     def label(
@@ -2303,12 +2326,54 @@ def fill_log_ticks(
         if plain:
             return f"{value:g}"
         exp = math.floor(math.log10(value) + 1e-9)
-        coeff = round(value / 10**exp)
-        body = f"10^{{{exp}}}" if coeff == 1 else f"{coeff}\\times10^{{{exp}}}"
+        coeff = f"{value / 10**exp:g}"
+        body = f"10^{{{exp}}}" if coeff == "1" else f"{coeff}\\times10^{{{exp}}}"
         return f"$\\mathdefault{{{body}}}$"
 
+    return FuncFormatter(label)
+
+
+def put_ticks(
+    ax: Any,
+    name: str,
+    ticks: list[float],
+    args: argparse.Namespace,
+) -> None:
+    """Put labeled ticks only at given values on an axis of a metric (`name` is x or y).
+
+    The range of the axis is extended to have all the ticks unless its limits are given, and
+    those out of the given limits are errors. Minor ticks of log-scale axes are kept.
+    """
+    axis = getattr(ax, f"{name}axis")
+    ticks = sorted(set(ticks))
+    check_tick_range(name, ticks, ticks, args)
+    is_log = axis.get_scale() == "log"
+    if is_log and ticks[0] <= 0:
+        raise ValueError(f"--{name}ticks must be positive for a log-scale axis: {ticks[0]:g}")
+    low, high = sorted(axis.get_view_interval())
+    if ticks[0] < low or ticks[-1] > high:
+        getattr(ax, f"set_{name}lim")(min(low, ticks[0]), max(high, ticks[-1]))
     axis.set_major_locator(FixedLocator(ticks))
-    axis.set_major_formatter(FuncFormatter(label))
+    if is_log and axis.get_transform().base == 10:
+        axis.set_major_formatter(log_tick_formatter(ticks))
+    elif is_log:
+        axis.set_major_formatter(FuncFormatter(lambda value, _: format_value(value)))
+
+
+def check_tick_range(
+    name: str,
+    positions: Sequence[float],
+    values: Sequence[Any],
+    args: argparse.Namespace,
+) -> None:
+    """Raise an error if positions of given ticks are out of given limits of an axis."""
+    low, high = getattr(args, f"{name}min"), getattr(args, f"{name}max")
+    for position, value in zip(positions, values, strict=True):
+        if (low is not None and position < low) or (high is not None and position > high):
+            raise ValueError(
+                f"--{name}ticks {format_value(value)} is out of the range of the {name}-axis "
+                f"given by --{name}min and --{name}max"
+            )
 
 
 @dataclass
@@ -2317,12 +2382,65 @@ class XTicks:
 
     `values` has numeric x values in ascending order, or None if the labels are not numbers
     (e.g., names of implementations), which cannot be thinned out without losing what the
-    other labels mean.
+    other labels mean. `labeled` has indices of ticks chosen by `--xticks` if any.
     """
 
     positions: list[float]
     texts: list[str]
     values: list[float] | None
+    labeled: list[int] | None = None
+
+    def within(
+        self,
+        low: float | None,
+        high: float | None,
+    ) -> XTicks:
+        """Return ticks in given limits, because ticks out of them extend the axis."""
+        kept = [
+            i
+            for i, p in enumerate(self.positions)
+            if (low is None or p >= low) and (high is None or p <= high)
+        ]
+        if not kept:
+            raise ValueError("no x values are in the range given by --xmin and --xmax")
+        return XTicks(
+            [self.positions[i] for i in kept],
+            [self.texts[i] for i in kept],
+            None if self.values is None else [self.values[i] for i in kept],
+            None if self.labeled is None else [n for n, i in enumerate(kept) if i in self.labeled],
+        )
+
+    def choose(
+        self,
+        given: list[str],
+        keys: list[str],
+        place: Callable[[float], tuple[float, str]] | None,
+    ) -> XTicks:
+        """Return ticks labeled only at given values (`--xticks`).
+
+        Values are matched with x values as numbers or, if x values are not numbers, with
+        `keys` (their original names). `place` returns the position and the label of a number
+        other than x values, or is None if the axis has only positions of x values.
+        """
+        positions, texts, labeled = list(self.positions), list(self.texts), []
+        for text in given:
+            if self.values is None:
+                matched = [i for i, k in enumerate(keys) if k == text]
+            elif is_number(text) and math.isfinite(float(text)):
+                value = float(text)
+                matched = [i for i, v in enumerate(self.values) if math.isclose(v, value)]
+            else:
+                raise ValueError(f"--xticks requires numbers for this x-axis: {text}")
+            if matched:
+                labeled.append(matched[0])
+            elif place is not None and self.values is not None:
+                position, label = place(value)
+                labeled.append(len(positions))
+                positions.append(position)
+                texts.append(label)
+            else:
+                raise ValueError(f"--xticks {text} is not in x values: {', '.join(keys)}")
+        return XTicks(positions, texts, None, sorted(set(labeled)))
 
     def apply(
         self,
@@ -2442,6 +2560,16 @@ def overlapping(
     return any(b.x0 - a.x1 < gap for a, b in itertools.pairwise(boxes))
 
 
+def warn_overlapping_xticks(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+) -> None:
+    """Warn if labels of x ticks fixed by options overlap."""
+    if overlapping(xtick_boxes(fig, ax), xtick_gap(fig)):
+        print(f"WARNING: labels of x ticks overlap in {args.output}", file=sys.stderr)
+
+
 def thin_xticks(
     fig: Any,
     ax: Any,
@@ -2451,13 +2579,14 @@ def thin_xticks(
 ) -> None:
     """Thin out ticks of the x-axis by `--xtick-stride` or until their labels do not overlap.
 
-    `laid_out` means that the figure is laid out after the last change.
+    Ticks chosen by `--xticks` are kept. `laid_out` means that the figure is laid out after the
+    last change.
     """
     count, gap = len(xticks.positions), xtick_gap(fig)
-    if args.xtick_stride is not None:
-        xticks.apply(ax, xticks.every(args.xtick_stride))
-        if overlapping(xtick_boxes(fig, ax), gap):
-            print(f"WARNING: labels of x ticks overlap in {args.output}", file=sys.stderr)
+    if args.xtick_stride is not None or xticks.labeled is not None:
+        if xticks.labeled is None:
+            xticks.apply(ax, xticks.every(args.xtick_stride))
+        warn_overlapping_xticks(fig, ax, args)
         return
     boxes = xtick_boxes(fig, ax, draw=not laid_out)
     if not overlapping(boxes, gap):
@@ -2669,7 +2798,15 @@ def refine_linear_yaxis(
     major ticks away from the last one, so that large values can be read without leaving much
     space. The top is kept if it is given by `--ymax`. The interval of major ticks is fixed,
     because the label at the new top may shrink the axes and make matplotlib widen the interval.
+
+    Ticks given by `--yticks` are kept without extending the top, and have minor ticks between them
+    only if they are evenly spaced.
     """
+    if args.yticks is not None:
+        intervals = np.diff(sorted(set(args.yticks)))
+        if len(intervals) > 0 and np.allclose(intervals, intervals[0]):
+            ax.yaxis.set_minor_locator(AutoMinorLocator())
+        return
     fig.draw_without_rendering()  # choose major ticks for the size of the axes
     ticks = ax.yaxis.get_majorticklocs()
     if len(ticks) < 2:
@@ -2757,6 +2894,8 @@ def fit_figure(
     laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
     if xticks is not None:
         thin_xticks(fig, ax, xticks, args, laid_out)
+    elif args.xticks is not None:
+        warn_overlapping_xticks(fig, ax, args)
     if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
         freeze_ticks(fig, ax)
     place_ylabel(fig, ax)
@@ -3120,7 +3259,29 @@ def plot(
             [display_name(v, x_names) for v in x_values],
             None,
         )
-    xticks.apply(ax, list(range(len(xticks.positions))))  # also replaces minor ticks of log axes
+    if args.xticks is not None:
+
+        def place(
+            value: float,
+        ) -> tuple[float, str]:
+            if nines:
+                if not 0 <= value < 1:
+                    raise ValueError(f"--xticks requires percentiles in [0, 1): {value:g}")
+                return -math.log10(1 - value), format_percent(value)
+            if logx is not None and value <= 0:
+                raise ValueError(f"--xticks must be positive for a log-scale axis: {value:g}")
+            return value, display_name(value, x_names)
+
+        keys = [format_value(v) for v in x_values]
+        xticks = xticks.choose(args.xticks, keys, place if nines or numeric_x else None)
+        chosen = [(xticks.positions[i], xticks.texts[i]) for i in xticks.labeled or []]
+        check_tick_range("x", *zip(*chosen, strict=True), args)
+    if args.xmin is not None or args.xmax is not None:
+        xticks = xticks.within(args.xmin, args.xmax)
+    labeled = xticks.labeled
+    if labeled is None:
+        labeled = list(range(len(xticks.positions)))
+    xticks.apply(ax, labeled)  # also replaces minor ticks of log axes
     if args.kind in ("bar", "box") and args.xmin is None and args.xmax is None:
         ax.set_xlim(-0.5, len(x_values) - 0.5)
     vlines, hlines = lines
@@ -3133,6 +3294,8 @@ def plot(
     elif not numeric_x:
         vlines = [categorical_position(v, x_values, position) for v in vlines]
     draw_reference_lines(ax, vlines, hlines, args.kind)
+    if args.yticks is not None:
+        put_ticks(ax, "y", args.yticks, args)
     if args.ymax is not None:
         label_clipped_bars(ax, all_bars)
     raise_lines(ax)
@@ -3228,6 +3391,9 @@ def plot_parametric(
         ax.margins(ANNOTATION_MARGIN)
     set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
     draw_reference_lines(ax, *lines, args.kind)
+    for name, ticks in (("x", args.xticks), ("y", args.yticks)):
+        if ticks is not None:
+            put_ticks(ax, name, ticks, args)
     raise_lines(ax)
     fill_log_ticks(ax, "x", args)
     fill_log_ticks(ax, "y", args)
@@ -3780,6 +3946,22 @@ def build_parser(
         help="label x ticks every K values (default: thinned out only if their labels overlap)",
     )
     parser.add_argument(
+        "--xticks",
+        nargs="+",
+        action="extend",
+        metavar="X",
+        help="label x ticks only at given values of -x (e.g., 1 8 56), or numbers in the unit of "
+        "the x-axis with --along",
+    )
+    parser.add_argument(
+        "--yticks",
+        nargs="+",
+        action="extend",
+        type=parse_tick,
+        metavar="Y",
+        help="label y ticks only at given numbers in the unit of the y-axis (e.g., 0 50 100)",
+    )
+    parser.add_argument(
         "--abbreviate",
         action="store_true",
         help="always abbreviate axis labels by abbreviations in --labels (default: only if they "
@@ -3855,6 +4037,13 @@ def parse_args(
             parser.error("--xtick-stride must be positive")
         if args.along is not None:
             parser.error("--xtick-stride cannot be used with --along")
+        if args.xticks is not None:
+            parser.error("--xtick-stride cannot be used with --xticks")
+    if args.xticks is not None and args.along is not None:
+        try:
+            args.xticks = [parse_tick(t) for t in args.xticks]
+        except argparse.ArgumentTypeError as e:
+            parser.error(f"--xticks with --along: {e}")
     if args.series.lower() == "none":
         args.series = None
     if args.x == PERCENTILE and not any(
