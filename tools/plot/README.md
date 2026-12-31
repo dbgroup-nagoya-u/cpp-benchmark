@@ -447,6 +447,17 @@ Related series can be grouped under a heading in `series` (e.g., variants of an 
 
 Styles start from the first entry in this file by default. `first` in `styles` makes the group of another series (or a group given by its heading) have the first style (i.e., blue with circles) without changing the order of series in legends and drawing (later series are drawn over earlier ones), e.g., to emphasize a proposed method drawn last. The other groups keep their order from the head (e.g., the first group other than that of `first` has the second style).
 
+`series` in `styles` gives styles to individual series (or all the series in a group by its heading, where styles given to each series precede those of the heading). Only the given items are replaced, and the others (including filling of markers and bars) are still chosen by the order of series. Series must be listed in `series` of this file, and names of colors and symbols are those of matplotlib. Quote symbols, because some of them have other meanings in YAML (e.g., `#`).
+
+| Item | Used in | Values |
+| :-- | :-- | :-- |
+| `color` | all figures | an opaque [color](https://matplotlib.org/stable/users/explain/colors/colors.html) (e.g., `"#D55E00"` and `tab:blue`) |
+| `marker` | line plots | a [marker](https://matplotlib.org/stable/api/markers_api.html) (e.g., `"s"` and `[4, 1, 0]`) |
+| `line` | line plots | `"-"`, `"--"`, `"-."`, `":"`, their names (e.g., `dashed`), or a pattern (e.g., `[0, [4, 1.5]]`, an offset and lengths of dashes and gaps relative to the line width) |
+| `hatch` | bars and boxes | a [hatch](https://matplotlib.org/stable/gallery/shapes_and_collections/hatch_style_reference.html) (e.g., `"//"`, denser with more characters), or `""` for no hatches |
+
+Given styles do not change those of the other series, so a series can have the same style as another one. A warning is output if such series are drawn in the same figure.
+
 ```yaml
 series:
   b-tree: B$^+$-tree
@@ -466,6 +477,8 @@ abbreviations:  # words replaced in axis labels longer than the axes
   throughput: thr.
 styles:
   first: masstree-x-omcs  # a series whose group has the first style (default: the first entry)
+  series:  # styles of individual series (only the given items are replaced)
+    yakushima: {color: "#009E73", marker: "^", line: "--", hatch: "//"}
 ```
 
 Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output only for PDF figures (fix it by `--xlabel` or `--ylabel`), because labels are often wrapped in SVG figures with large fonts. A warning is output if a label is still longer than the axes after that. Labels of the y-axis can also use the space beside tick labels of the x-axis: those longer than the axes are aligned with the top of the axes and extended to the bottom of the tick labels, and only those longer than that are abbreviated and wrapped.

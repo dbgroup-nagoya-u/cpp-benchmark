@@ -94,6 +94,7 @@ from matplotlib import font_manager  # noqa: E402
 from matplotlib.container import ErrorbarContainer  # noqa: E402
 from matplotlib.layout_engine import ConstrainedLayoutEngine  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.markers import MarkerStyle  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.path import Path as Path2D  # noqa: E402
 from matplotlib.text import Text  # noqa: E402
@@ -270,10 +271,12 @@ MARKERS = [
     ["P", "X", "h", "p", "*", (4, 1, 0), "x", "+"],  # (4, 1, 0): a four-pointed star
 ]
 LINESTYLES = ["-", "--", "-.", ":"]
+LINESTYLE_NAMES = {"solid": "-", "dashed": "--", "dashdot": "-.", "dotted": ":"}
 HATCHES = [
     ["", "//", "\\\\", "xx", "..", "--", "++", "oo"],
     ["--//", "--\\\\", "OO", "///..", "\\\\\\o", "||--", "xx..", "++oo"],
 ]
+HATCH_CHARACTERS = "/\\|-+xXoO.*"  # those supported by matplotlib
 NUM_STYLES = len(COLORS) * len(MARKERS)
 
 # an empty value of `--series` and `--along` (e.g., an option omitted in some runs), which replaces
@@ -284,6 +287,9 @@ EMPTY_NAME = "none"
 # a key of loaded labels for positions of series in the label file (`load_labels`), which is
 # never a key loaded from the file (a tuple) so as not to be overwritten by it
 SERIES_POSITIONS = ("series", "positions")
+
+# a key of loaded labels for styles given to series in the label file, as `SERIES_POSITIONS`
+SERIES_OVERRIDES = ("series", "overrides")
 
 # the width of hatches in the colors (i.e., the second round of styles) relative to
 # `hatch.linewidth`, which are thicker to be as visible as black ones
@@ -1581,6 +1587,16 @@ def split_series_baselines(
 
 
 @dataclass(frozen=True)
+class StyleOverrides:
+    """Styles given to a series in the label file, where None means the default style."""
+
+    color: str | None = None
+    marker: Any = None
+    line: Any = None
+    hatch: str | None = None
+
+
+@dataclass(frozen=True)
 class SeriesStyle:
     """Positions of a series in the label file, which choose its style.
 
@@ -1588,10 +1604,17 @@ class SeriesStyle:
     series or a group of series), and chooses its color and marker. It also chooses filling of the
     marker, a line style, and a hatch unless `variant` is given. `variant` is the position in the
     group for ablation studies (`--ablation`), and chooses them from `VARIANT_STYLES` instead.
+    `overrides` replaces the styles chosen by the positions.
     """
 
     group: int
     variant: int | None = None
+    overrides: StyleOverrides = StyleOverrides()
+
+    @property
+    def color(self) -> str:
+        """Return the color of the series."""
+        return self.overrides.color or COLORS[style_round(self.group)[1]]
 
 
 def order_series(
@@ -1608,6 +1631,7 @@ def order_series(
     `--series page_size`).
     """
     positions = labels.get(SERIES_POSITIONS, {})
+    overrides = labels.get(SERIES_OVERRIDES, {})
     ordered = [v for key in positions for v in values if format_value(v) == key]
     others = [v for v in values if v not in ordered and v != EMPTY]
     if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
@@ -1628,10 +1652,38 @@ def order_series(
                 f"{len(VARIANT_STYLES)} series in each group of --labels"
             )
         drawn[group] = v
-        styles.append(SeriesStyle(group, variant if ablation else None))
+        override = overrides.get(format_value(v), StyleOverrides())
+        styles.append(SeriesStyle(group, variant if ablation else None, override))
     offset = max((g for g, _ in positions.values()), default=-1) + 1 if ordered else 0
     styles += [SeriesStyle(offset + i, 0 if ablation else None) for i in range(len(others))]
     return ordered + others, styles
+
+
+def warn_same_styles(
+    values: list[Any],
+    styles: list[SeriesStyle],
+    names: dict[Any, str],
+    args: argparse.Namespace,
+) -> None:
+    """Warn of series drawn in the same style because of styles given in the label file."""
+    drawn: dict[Any, tuple[Any, bool]] = {}
+    for v, style in zip(values, styles, strict=True):
+        is_given = style.overrides != StyleOverrides()
+        if args.kind == "line":
+            line = line_style(style)
+            look = (line["color"], line["marker"], line["linestyle"])
+            if style.variant is not None:
+                look += (line["markerfacecolor"],)  # distinguishes variants with the same line
+        else:
+            look = tuple(patch_style(style, args.format).values())
+        look = tuple(x.lower() if isinstance(x, str) and x.startswith("#") else x for x in look)
+        other, is_other_given = drawn.setdefault(look, (v, is_given))
+        if other != v and (is_given or is_other_given):
+            print(
+                f"WARNING: '{display_name(other, names)}' and '{display_name(v, names)}' have the "
+                f"same style in {args.output} (see 'styles' in --labels)",
+                file=sys.stderr,
+            )
 
 
 def order_x_values(
@@ -1715,28 +1767,31 @@ def patch_style(
     is the format of the output file, which chooses the density of hatches of the variants.
     """
     r, k = style_round(style.group)
+    color, given_hatch = style.color, style.overrides.hatch
     if style.variant is not None:
         ratio, _, hatch = VARIANT_STYLES[style.variant]
+        hatch *= VARIANT_HATCH_DENSITIES[fmt]
         return {
-            "facecolor": lighten(COLORS[k], ratio),
-            "edgecolor": COLORS[k],
-            "hatch": hatch * VARIANT_HATCH_DENSITIES[fmt],
-            "hatchcolor": COLORS[k],
+            "facecolor": lighten(color, ratio),
+            "edgecolor": color,
+            "hatch": hatch if given_hatch is None else given_hatch,
+            "hatchcolor": color,
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
+    hatch = HATCHES[r][k] if given_hatch is None else given_hatch
     if r == 0:
         return {
-            "facecolor": lighten(COLORS[k], FILL_RATIO),
+            "facecolor": lighten(color, FILL_RATIO),
             "edgecolor": "black",
-            "hatch": HATCHES[r][k],
+            "hatch": hatch,
             "hatchcolor": "black",
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
     return {
         "facecolor": "white",
         "edgecolor": "black",
-        "hatch": HATCHES[r][k],
-        "hatchcolor": COLORS[k],
+        "hatch": hatch,
+        "hatchcolor": color,
         "hatch_linewidth": COLORED_HATCH_WIDTH_RATIO * plt.rcParams["hatch.linewidth"],
     }
 
@@ -1786,8 +1841,8 @@ def stack_styles(
         bases = [patch_style(SeriesStyle(i, None), fmt) for i in range(len(cols))]
         white = {"facecolor": "white", "hatch": ""}
         return [b | white if c == STACK_REST else b for b, c in zip(bases, cols, strict=True)]
-    base, color = patch_style(style, fmt), COLORS[style_round(style.group)[1]]
-    return [segment_style(base, color, i, c == STACK_REST) for i, c in enumerate(cols)]
+    base = patch_style(style, fmt)
+    return [segment_style(base, style.color, i, c == STACK_REST) for i, c in enumerate(cols)]
 
 
 def make_stack_patches(
@@ -1889,11 +1944,12 @@ def line_style(
         shifted = k + r
         ratio = 0.0 if shifted % 2 else MARKER_FILL_RATIO
         linestyle = LINESTYLES[shifted % len(LINESTYLES)]
+    given = style.overrides
     return {
-        "color": COLORS[k],
-        "marker": MARKERS[r][k],
-        "linestyle": linestyle,
-        "markerfacecolor": lighten(COLORS[k], ratio),  # white ones also hide lines in them
+        "color": style.color,
+        "marker": MARKERS[r][k] if given.marker is None else given.marker,
+        "linestyle": linestyle if given.line is None else given.line,
+        "markerfacecolor": lighten(style.color, ratio),  # white ones also hide lines in them
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
     }
 
@@ -2922,6 +2978,9 @@ def plot(
         # use the same colors as series (e.g., `-x impl`)
         x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.ablation)
         x_names = series_labels
+        warn_same_styles(x_values, x_styles, series_labels, args)
+    else:
+        warn_same_styles(series_values, style_ids, series_labels, args)
     numeric_x = (
         args.kind == "line"
         and not args.categorical_x
@@ -3127,6 +3186,7 @@ def plot_parametric(
         for col in cols:
             data[col] = data[col] / factor
 
+    warn_same_styles(series_values, style_ids, series_labels, args)
     along_names = value_names(labels, args.along)
     lines_xy, annotations = [], []
     for s, k in zip(series_values, style_ids, strict=True):
@@ -3730,9 +3790,10 @@ def build_parser(
         type=Path,
         help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
         "axis: {COLUMN|x|y: NAME}, values: {COLUMN: {VALUE: NAME}}, "
-        "abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
+        "abbreviations: {WORD: ABBREVIATION}, "
+        "styles: {first: VALUE, series: {VALUE: {color|marker|line|hatch: STYLE}}}}, "
         "where series in a group share a style (see --ablation) and styles start from the first "
-        "entry",
+        "entry unless given in styles",
     )
     parser.add_argument(
         "--ablation",
@@ -3944,7 +4005,8 @@ def load_labels(
 
     Groups of series in `series` are flattened, and positions of series are added as
     `SERIES_POSITIONS` (see `series_positions`), which start from the group of a series given by
-    `first` in `styles` if any.
+    `first` in `styles` if any. Styles given by `series` in `styles` are added as
+    `SERIES_OVERRIDES` (see `series_overrides`).
     """
     labels = {}
     if path is not None:
@@ -3952,15 +4014,23 @@ def load_labels(
         if not isinstance(labels, dict) or not all(isinstance(v, dict) for v in labels.values()):
             raise ValueError(f"{path}: mappings of 'series' and 'axis' are required")
     styles = labels.get("styles", {})
-    if unknown := [k for k in styles if k != "first"]:
+    if unknown := [k for k in styles if k not in ("first", "series")]:
         raise ValueError(f"{path}: unknown keys in 'styles': {', '.join(map(str, unknown))}")
     for col, names in labels.get("values", {}).items():
         if not isinstance(names, dict) or any(isinstance(v, dict) for v in names.values()):
             raise ValueError(f"{path}: 'values' requires a mapping of names for column '{col}'")
-    names, positions = series_positions(labels.get("series", {}), styles.get("first"), path)
+    series = labels.get("series", {})
+    names, positions = series_positions(series, styles.get("first"), path)
+    overrides = series_overrides(styles.get("series", {}), series, path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
     names = {**profile.op_labels, **names}  # operations can also be series
-    return {**labels, "series": names, SERIES_POSITIONS: positions, "axis": axis}
+    return {
+        **labels,
+        "series": names,
+        SERIES_POSITIONS: positions,
+        SERIES_OVERRIDES: overrides,
+        "axis": axis,
+    }
 
 
 def series_positions(
@@ -3998,6 +4068,108 @@ def series_positions(
         raise ValueError(f"{path}: 'first' in 'styles' is not in 'series': {first}")
     g0 = headings[start] if start in headings else positions[start][0]
     return names, {k: (to_head(g, g0), m) for k, (g, m) in positions.items()}
+
+
+def series_overrides(
+    styles: Any,
+    series: dict[Any, Any],
+    path: Path | None,
+) -> dict[str, StyleOverrides]:
+    """Return styles of series given by `series` in `styles` of a label file.
+
+    Styles given to a heading of a group are those of all the series in the group, which can be
+    replaced by styles given to each series.
+    """
+    if not isinstance(styles, dict):
+        raise ValueError(f"{path}: 'series' in 'styles' requires a mapping of series")
+    given = {format_value(k): parse_style(k, v, path) for k, v in styles.items()}
+    overrides, known = {}, set()
+    for key, value in series.items():
+        is_group = isinstance(value, dict)
+        shared = given.get(format_value(key), {}) if is_group else {}
+        known.add(format_value(key))
+        for k in value if is_group else [key]:
+            known.add(format_value(k))
+            overrides[format_value(k)] = StyleOverrides(
+                **{**shared, **given.get(format_value(k), {})}
+            )
+    if unknown := [str(k) for k in styles if format_value(k) not in known]:
+        raise ValueError(f"{path}: styles are given to those not in 'series': {', '.join(unknown)}")
+    return overrides
+
+
+def parse_style(
+    name: Any,
+    style: Any,
+    path: Path | None,
+) -> dict[str, Any]:
+    """Validate a style given to a series and convert it into values for matplotlib."""
+    parsers = {
+        "color": parse_color,
+        "marker": parse_marker,
+        "line": parse_line,
+        "hatch": parse_hatch,
+    }
+    if not isinstance(style, dict):
+        raise ValueError(
+            f"{path}: the style of '{name}' requires a mapping of {', '.join(parsers)}"
+        )
+    if unknown := [str(k) for k in style if k not in parsers]:
+        raise ValueError(f"{path}: unknown keys in the style of '{name}': {', '.join(unknown)}")
+    parsed = {}
+    for key, value in style.items():
+        try:
+            parsed[key] = parsers[key](value)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"{path}: invalid {key} in the style of '{name}': {value!r} (quote symbols in YAML)"
+            ) from e
+    return parsed
+
+
+def parse_color(
+    value: Any,
+) -> str:
+    """Convert an opaque color (e.g., `#0072B2` and `tab:blue`) into a hexadecimal one."""
+    if not isinstance(value, str) or mcolors.to_rgba(value)[3] != 1:
+        raise ValueError("an opaque color is required")
+    return mcolors.to_hex(value)
+
+
+def parse_marker(
+    value: Any,
+) -> Any:
+    """Validate a marker of matplotlib (e.g., `o` and `[4, 1, 0]`)."""
+    if isinstance(value, list):
+        value = tuple(value)
+    if not isinstance(value, (str, tuple)) or value in ("", " ", "none", "None"):
+        raise ValueError("a marker is required")
+    MarkerStyle(value)  # raises an error for unknown markers
+    return value
+
+
+def parse_line(
+    value: Any,
+) -> Any:
+    """Validate a line style (e.g., `--`, `dashed`, and `[0, [4, 1.5]]`)."""
+    if isinstance(value, list):
+        offset, lengths = value
+        if not lengths or len(lengths) % 2 or any(x < 0 for x in lengths) or sum(lengths) <= 0:
+            raise ValueError("pairs of lengths of dashes and gaps are required")
+        return float(offset), tuple(float(x) for x in lengths)
+    line = LINESTYLE_NAMES.get(value, value)
+    if line not in LINESTYLES:
+        raise ValueError("a line style is required")
+    return line
+
+
+def parse_hatch(
+    value: Any,
+) -> str:
+    """Validate a hatch of matplotlib (e.g., `//`), where an empty text means no hatches."""
+    if not isinstance(value, str) or set(value) - set(HATCH_CHARACTERS):
+        raise ValueError("a hatch is required")
+    return value
 
 
 def to_head(

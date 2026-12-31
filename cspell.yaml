@@ -164,6 +164,7 @@ overrides:
 words:
   - absl
   - ctest
+  - dashdot
   - dbgroup
   - endforeach
   - endfunction
