@@ -94,6 +94,7 @@ from matplotlib import font_manager  # noqa: E402
 from matplotlib.container import ErrorbarContainer  # noqa: E402
 from matplotlib.layout_engine import ConstrainedLayoutEngine  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.markers import MarkerStyle  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 from matplotlib.path import Path as Path2D  # noqa: E402
 from matplotlib.text import Text  # noqa: E402
@@ -270,10 +271,12 @@ MARKERS = [
     ["P", "X", "h", "p", "*", (4, 1, 0), "x", "+"],  # (4, 1, 0): a four-pointed star
 ]
 LINESTYLES = ["-", "--", "-.", ":"]
+LINESTYLE_NAMES = {"solid": "-", "dashed": "--", "dashdot": "-.", "dotted": ":"}
 HATCHES = [
     ["", "//", "\\\\", "xx", "..", "--", "++", "oo"],
     ["--//", "--\\\\", "OO", "///..", "\\\\\\o", "||--", "xx..", "++oo"],
 ]
+HATCH_CHARACTERS = "/\\|-+xXoO.*"  # those supported by matplotlib
 NUM_STYLES = len(COLORS) * len(MARKERS)
 
 # an empty value of `--series` and `--along` (e.g., an option omitted in some runs), which replaces
@@ -284,6 +287,9 @@ EMPTY_NAME = "none"
 # a key of loaded labels for positions of series in the label file (`load_labels`), which is
 # never a key loaded from the file (a tuple) so as not to be overwritten by it
 SERIES_POSITIONS = ("series", "positions")
+
+# a key of loaded labels for styles given to series in the label file, as `SERIES_POSITIONS`
+SERIES_OVERRIDES = ("series", "overrides")
 
 # the width of hatches in the colors (i.e., the second round of styles) relative to
 # `hatch.linewidth`, which are thicker to be as visible as black ones
@@ -915,6 +921,15 @@ def parse_line_value(
     raise argparse.ArgumentTypeError(f"a number or $COL is required: {text}")
 
 
+def parse_tick(
+    text: str,
+) -> float:
+    """Parse a value of a tick on an axis of a metric."""
+    if is_number(text) and math.isfinite(float(text)):
+        return float(text)
+    raise argparse.ArgumentTypeError(f"a number is required: {text}")
+
+
 def parse_box_quantiles(
     text: str,
 ) -> list[float]:
@@ -1326,7 +1341,7 @@ def apply_conditions(
     df: pd.DataFrame,
     conditions: list[str],
 ) -> pd.DataFrame:
-    """Select rows that satisfy conditions such as `thread=8` or `impl=b-tree,masstree`.
+    """Select rows that satisfy conditions such as `thread=8` or `impl=b_tree,bw_tree`.
 
     A condition is `COL=VAL[,VAL...]` (any of the values), `COL!=VAL[,VAL...]` (none of them),
     or a comparison of a numeric column with a value (`<`, `<=`, `>`, and `>=`). A value may be
@@ -1581,6 +1596,16 @@ def split_series_baselines(
 
 
 @dataclass(frozen=True)
+class StyleOverrides:
+    """Styles given to a series in the label file, where None means the default style."""
+
+    color: str | None = None
+    marker: Any = None
+    line: Any = None
+    hatch: str | None = None
+
+
+@dataclass(frozen=True)
 class SeriesStyle:
     """Positions of a series in the label file, which choose its style.
 
@@ -1588,10 +1613,17 @@ class SeriesStyle:
     series or a group of series), and chooses its color and marker. It also chooses filling of the
     marker, a line style, and a hatch unless `variant` is given. `variant` is the position in the
     group for ablation studies (`--ablation`), and chooses them from `VARIANT_STYLES` instead.
+    `overrides` replaces the styles chosen by the positions.
     """
 
     group: int
     variant: int | None = None
+    overrides: StyleOverrides = StyleOverrides()
+
+    @property
+    def color(self) -> str:
+        """Return the color of the series."""
+        return self.overrides.color or COLORS[style_round(self.group)[1]]
 
 
 def order_series(
@@ -1608,6 +1640,7 @@ def order_series(
     `--series page_size`).
     """
     positions = labels.get(SERIES_POSITIONS, {})
+    overrides = labels.get(SERIES_OVERRIDES, {})
     ordered = [v for key in positions for v in values if format_value(v) == key]
     others = [v for v in values if v not in ordered and v != EMPTY]
     if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in others):
@@ -1628,10 +1661,38 @@ def order_series(
                 f"{len(VARIANT_STYLES)} series in each group of --labels"
             )
         drawn[group] = v
-        styles.append(SeriesStyle(group, variant if ablation else None))
+        override = overrides.get(format_value(v), StyleOverrides())
+        styles.append(SeriesStyle(group, variant if ablation else None, override))
     offset = max((g for g, _ in positions.values()), default=-1) + 1 if ordered else 0
     styles += [SeriesStyle(offset + i, 0 if ablation else None) for i in range(len(others))]
     return ordered + others, styles
+
+
+def warn_same_styles(
+    values: list[Any],
+    styles: list[SeriesStyle],
+    names: dict[Any, str],
+    args: argparse.Namespace,
+) -> None:
+    """Warn of series drawn in the same style because of styles given in the label file."""
+    drawn: dict[Any, tuple[Any, bool]] = {}
+    for v, style in zip(values, styles, strict=True):
+        is_given = style.overrides != StyleOverrides()
+        if args.kind == "line":
+            line = line_style(style)
+            look = (line["color"], line["marker"], line["linestyle"])
+            if style.variant is not None:
+                look += (line["markerfacecolor"],)  # distinguishes variants with the same line
+        else:
+            look = tuple(patch_style(style, args.format).values())
+        look = tuple(x.lower() if isinstance(x, str) and x.startswith("#") else x for x in look)
+        other, is_other_given = drawn.setdefault(look, (v, is_given))
+        if other != v and (is_given or is_other_given):
+            print(
+                f"WARNING: '{display_name(other, names)}' and '{display_name(v, names)}' have the "
+                f"same style in {args.output} (see 'styles' in --labels)",
+                file=sys.stderr,
+            )
 
 
 def order_x_values(
@@ -1642,7 +1703,7 @@ def order_x_values(
     """Order values of `-x` or `--along`.
 
     Numbers are in ascending order. Operations and texts are in the order listed by `--where`
-    (e.g., `dataset=uniform,imdb`). Operations not listed follow in order of appearance in the
+    (e.g., `dataset=uniform,normal`). Operations not listed follow in order of appearance in the
     input files, and texts not listed follow in ascending order, where numbers in them precede the
     others (e.g., `4`, `16`, and `max`). An empty value of `--along` is the last one unless listed.
     """
@@ -1715,28 +1776,31 @@ def patch_style(
     is the format of the output file, which chooses the density of hatches of the variants.
     """
     r, k = style_round(style.group)
+    color, given_hatch = style.color, style.overrides.hatch
     if style.variant is not None:
         ratio, _, hatch = VARIANT_STYLES[style.variant]
+        hatch *= VARIANT_HATCH_DENSITIES[fmt]
         return {
-            "facecolor": lighten(COLORS[k], ratio),
-            "edgecolor": COLORS[k],
-            "hatch": hatch * VARIANT_HATCH_DENSITIES[fmt],
-            "hatchcolor": COLORS[k],
+            "facecolor": lighten(color, ratio),
+            "edgecolor": color,
+            "hatch": hatch if given_hatch is None else given_hatch,
+            "hatchcolor": color,
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
+    hatch = HATCHES[r][k] if given_hatch is None else given_hatch
     if r == 0:
         return {
-            "facecolor": lighten(COLORS[k], FILL_RATIO),
+            "facecolor": lighten(color, FILL_RATIO),
             "edgecolor": "black",
-            "hatch": HATCHES[r][k],
+            "hatch": hatch,
             "hatchcolor": "black",
             "hatch_linewidth": plt.rcParams["hatch.linewidth"],
         }
     return {
         "facecolor": "white",
         "edgecolor": "black",
-        "hatch": HATCHES[r][k],
-        "hatchcolor": COLORS[k],
+        "hatch": hatch,
+        "hatchcolor": color,
         "hatch_linewidth": COLORED_HATCH_WIDTH_RATIO * plt.rcParams["hatch.linewidth"],
     }
 
@@ -1786,8 +1850,8 @@ def stack_styles(
         bases = [patch_style(SeriesStyle(i, None), fmt) for i in range(len(cols))]
         white = {"facecolor": "white", "hatch": ""}
         return [b | white if c == STACK_REST else b for b, c in zip(bases, cols, strict=True)]
-    base, color = patch_style(style, fmt), COLORS[style_round(style.group)[1]]
-    return [segment_style(base, color, i, c == STACK_REST) for i, c in enumerate(cols)]
+    base = patch_style(style, fmt)
+    return [segment_style(base, style.color, i, c == STACK_REST) for i, c in enumerate(cols)]
 
 
 def make_stack_patches(
@@ -1889,11 +1953,12 @@ def line_style(
         shifted = k + r
         ratio = 0.0 if shifted % 2 else MARKER_FILL_RATIO
         linestyle = LINESTYLES[shifted % len(LINESTYLES)]
+    given = style.overrides
     return {
-        "color": COLORS[k],
-        "marker": MARKERS[r][k],
-        "linestyle": linestyle,
-        "markerfacecolor": lighten(COLORS[k], ratio),  # white ones also hide lines in them
+        "color": style.color,
+        "marker": MARKERS[r][k] if given.marker is None else given.marker,
+        "linestyle": linestyle if given.line is None else given.line,
+        "markerfacecolor": lighten(style.color, ratio),  # white ones also hide lines in them
         "elinewidth": errorbar_width(),  # the cap size is given by `errorbar.capsize`
     }
 
@@ -2071,6 +2136,38 @@ def categorical_position(
     )
 
 
+def place_x_limits(
+    args: argparse.Namespace,
+    x_values: list[Any],
+    nines: bool,
+) -> argparse.Namespace:
+    """Return arguments with `--xmin` and `--xmax` converted into positions on the x-axis.
+
+    This is for x-axes whose positions differ from x values. Limits are percentiles on a "nines"
+    scale (`nines`). Otherwise, x values are at regular intervals, and those in the limits are
+    drawn.
+    """
+    low, high = args.xmin, args.xmax
+    if low is None and high is None:
+        return args
+    if nines:
+        if any(v is not None and not 0 <= v < 1 for v in (low, high)):
+            raise ValueError("--xmin and --xmax require percentiles in [0, 1)")
+        low, high = (None if v is None else -math.log10(1 - v) for v in (low, high))
+    else:
+        if any(isinstance(v, str) for v in x_values):
+            raise ValueError(f"--xmin and --xmax require numeric values of -x {args.x}")
+        kept = [
+            i
+            for i, v in enumerate(x_values)
+            if (low is None or v >= low) and (high is None or v <= high)
+        ]
+        if not kept:
+            raise ValueError("no x values are in the range given by --xmin and --xmax")
+        low, high = kept[0] - 0.5, kept[-1] + 0.5
+    return argparse.Namespace(**{**vars(args), "xmin": low, "xmax": high})
+
+
 def format_clipped(
     value: float,
 ) -> str:
@@ -2213,10 +2310,12 @@ def fill_log_ticks(
     of having finer labels (e.g., 1.1 and 1.2), which look like those of linear axes and
     exaggerate small differences. Axes with other bases are left as they are.
 
-    Labels are plain numbers (e.g., 0.5, 1, and 2) if all the ticks are in
-    `PLAIN_LOG_TICK_RANGE`. Otherwise, they are written in scientific notation (e.g., 2×10^4) as
-    matplotlib does for powers.
+    Labels are plain numbers (e.g., 0.5, 1, and 2) or written in scientific notation (e.g.,
+    2×10^4) as matplotlib does for powers (see `log_tick_formatter`). Ticks given by `--xticks`
+    or `--yticks` are kept.
     """
+    if getattr(args, f"{name}ticks") is not None:
+        return
     axis = getattr(ax, f"{name}axis")
     if axis.get_scale() != "log" or axis.get_transform().base != 10:
         return
@@ -2238,6 +2337,18 @@ def fill_log_ticks(
                 file=sys.stderr,
             )
         ticks = thin_log_ticks(multiples, ticks) if multiples else []
+    axis.set_major_locator(FixedLocator(ticks))
+    axis.set_major_formatter(log_tick_formatter(ticks))
+
+
+def log_tick_formatter(
+    ticks: list[float],
+) -> FuncFormatter:
+    """Return a formatter of ticks on a log10-scale axis.
+
+    Labels are plain numbers if all the ticks are in `PLAIN_LOG_TICK_RANGE`. Otherwise, they are
+    written in scientific notation.
+    """
     plain = all(PLAIN_LOG_TICK_RANGE[0] <= t <= PLAIN_LOG_TICK_RANGE[1] for t in ticks)
 
     def label(
@@ -2247,12 +2358,65 @@ def fill_log_ticks(
         if plain:
             return f"{value:g}"
         exp = math.floor(math.log10(value) + 1e-9)
-        coeff = round(value / 10**exp)
-        body = f"10^{{{exp}}}" if coeff == 1 else f"{coeff}\\times10^{{{exp}}}"
+        coeff = f"{value / 10**exp:g}"
+        body = f"10^{{{exp}}}" if coeff == "1" else f"{coeff}\\times10^{{{exp}}}"
         return f"$\\mathdefault{{{body}}}$"
 
+    return FuncFormatter(label)
+
+
+def put_ticks(
+    ax: Any,
+    name: str,
+    ticks: list[float],
+    args: argparse.Namespace,
+) -> None:
+    """Put labeled ticks only at given values on an axis of a metric (`name` is x or y).
+
+    The range of the axis is extended to have all the ticks unless its limits are given, and
+    those out of the given limits are errors. Minor ticks of log-scale axes are kept.
+    """
+    axis = getattr(ax, f"{name}axis")
+    ticks = sorted(set(ticks))
+    check_tick_range(name, ticks, ticks, args)
+    is_log = axis.get_scale() == "log"
+    if is_log and ticks[0] <= 0:
+        raise ValueError(f"--{name}ticks must be positive for a log-scale axis: {ticks[0]:g}")
+    low, high = sorted(axis.get_view_interval())
+    if ticks[0] < low or ticks[-1] > high:
+        getattr(ax, f"set_{name}lim")(min(low, ticks[0]), max(high, ticks[-1]))
     axis.set_major_locator(FixedLocator(ticks))
-    axis.set_major_formatter(FuncFormatter(label))
+    if is_log and axis.get_transform().base == 10:
+        axis.set_major_formatter(log_tick_formatter(ticks))
+    elif is_log:
+        axis.set_major_formatter(FuncFormatter(lambda value, _: format_value(value)))
+
+
+def in_limits(
+    value: float,
+    low: float | None,
+    high: float | None,
+) -> bool:
+    """Return True if a value is in given limits except for rounding errors."""
+    return (low is None or value >= low or math.isclose(value, low)) and (
+        high is None or value <= high or math.isclose(value, high)
+    )
+
+
+def check_tick_range(
+    name: str,
+    positions: Sequence[float],
+    values: Sequence[Any],
+    args: argparse.Namespace,
+) -> None:
+    """Raise an error if positions of given ticks are out of given limits of an axis."""
+    low, high = getattr(args, f"{name}min"), getattr(args, f"{name}max")
+    for position, value in zip(positions, values, strict=True):
+        if not in_limits(position, low, high):
+            raise ValueError(
+                f"--{name}ticks {format_value(value)} is out of the range of the {name}-axis "
+                f"given by --{name}min and --{name}max"
+            )
 
 
 @dataclass
@@ -2261,12 +2425,61 @@ class XTicks:
 
     `values` has numeric x values in ascending order, or None if the labels are not numbers
     (e.g., names of implementations), which cannot be thinned out without losing what the
-    other labels mean.
+    other labels mean. `labeled` has indices of ticks chosen by `--xticks` if any.
     """
 
     positions: list[float]
     texts: list[str]
     values: list[float] | None
+    labeled: list[int] | None = None
+
+    def within(
+        self,
+        low: float | None,
+        high: float | None,
+    ) -> XTicks:
+        """Return ticks in given limits, because ticks out of them extend the axis."""
+        kept = [i for i, p in enumerate(self.positions) if in_limits(p, low, high)]
+        if not kept:
+            raise ValueError("no x values are in the range given by --xmin and --xmax")
+        return XTicks(
+            [self.positions[i] for i in kept],
+            [self.texts[i] for i in kept],
+            None if self.values is None else [self.values[i] for i in kept],
+            None if self.labeled is None else [n for n, i in enumerate(kept) if i in self.labeled],
+        )
+
+    def choose(
+        self,
+        given: list[str],
+        keys: list[str],
+        place: Callable[[float], tuple[float, str]] | None,
+    ) -> XTicks:
+        """Return ticks labeled only at given values (`--xticks`).
+
+        Values are matched with x values as numbers or, if x values are not numbers, with
+        `keys` (their original names). `place` returns the position and the label of a number
+        other than x values, or is None if the axis has only positions of x values.
+        """
+        positions, texts, labeled = list(self.positions), list(self.texts), []
+        for text in given:
+            if self.values is None:
+                matched = [i for i, k in enumerate(keys) if k == text]
+            elif is_number(text) and math.isfinite(float(text)):
+                value = float(text)
+                matched = [i for i, v in enumerate(self.values) if math.isclose(v, value)]
+            else:
+                raise ValueError(f"--xticks requires numbers for this x-axis: {text}")
+            if matched:
+                labeled.append(matched[0])
+            elif place is not None and self.values is not None:
+                position, label = place(value)
+                labeled.append(len(positions))
+                positions.append(position)
+                texts.append(label)
+            else:
+                raise ValueError(f"--xticks {text} is not in x values: {', '.join(keys)}")
+        return XTicks(positions, texts, None, sorted(set(labeled)))
 
     def apply(
         self,
@@ -2386,6 +2599,16 @@ def overlapping(
     return any(b.x0 - a.x1 < gap for a, b in itertools.pairwise(boxes))
 
 
+def warn_overlapping_xticks(
+    fig: Any,
+    ax: Any,
+    args: argparse.Namespace,
+) -> None:
+    """Warn if labels of x ticks fixed by options overlap."""
+    if overlapping(xtick_boxes(fig, ax), xtick_gap(fig)):
+        print(f"WARNING: labels of x ticks overlap in {args.output}", file=sys.stderr)
+
+
 def thin_xticks(
     fig: Any,
     ax: Any,
@@ -2395,13 +2618,14 @@ def thin_xticks(
 ) -> None:
     """Thin out ticks of the x-axis by `--xtick-stride` or until their labels do not overlap.
 
-    `laid_out` means that the figure is laid out after the last change.
+    Ticks chosen by `--xticks` are kept. `laid_out` means that the figure is laid out after the
+    last change.
     """
     count, gap = len(xticks.positions), xtick_gap(fig)
-    if args.xtick_stride is not None:
-        xticks.apply(ax, xticks.every(args.xtick_stride))
-        if overlapping(xtick_boxes(fig, ax), gap):
-            print(f"WARNING: labels of x ticks overlap in {args.output}", file=sys.stderr)
+    if args.xtick_stride is not None or xticks.labeled is not None:
+        if xticks.labeled is None:
+            xticks.apply(ax, xticks.every(args.xtick_stride))
+        warn_overlapping_xticks(fig, ax, args)
         return
     boxes = xtick_boxes(fig, ax, draw=not laid_out)
     if not overlapping(boxes, gap):
@@ -2613,7 +2837,15 @@ def refine_linear_yaxis(
     major ticks away from the last one, so that large values can be read without leaving much
     space. The top is kept if it is given by `--ymax`. The interval of major ticks is fixed,
     because the label at the new top may shrink the axes and make matplotlib widen the interval.
+
+    Ticks given by `--yticks` are kept without extending the top, and have minor ticks between them
+    only if they are evenly spaced.
     """
+    if args.yticks is not None:
+        intervals = np.diff(sorted(set(args.yticks)))
+        if len(intervals) > 0 and np.allclose(intervals, intervals[0]):
+            ax.yaxis.set_minor_locator(AutoMinorLocator())
+        return
     fig.draw_without_rendering()  # choose major ticks for the size of the axes
     ticks = ax.yaxis.get_majorticklocs()
     if len(ticks) < 2:
@@ -2701,6 +2933,8 @@ def fit_figure(
     laid_out = fit_labels(fig, ax, args, labels.get("abbreviations", {}))
     if xticks is not None:
         thin_xticks(fig, ax, xticks, args, laid_out)
+    elif args.xticks is not None:
+        warn_overlapping_xticks(fig, ax, args)
     if isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
         freeze_ticks(fig, ax)
     place_ylabel(fig, ax)
@@ -2922,6 +3156,9 @@ def plot(
         # use the same colors as series (e.g., `-x impl`)
         x_values, x_styles = order_series(list(data[args.x].unique()), labels, args.ablation)
         x_names = series_labels
+        warn_same_styles(x_values, x_styles, series_labels, args)
+    else:
+        warn_same_styles(series_values, style_ids, series_labels, args)
     numeric_x = (
         args.kind == "line"
         and not args.categorical_x
@@ -2940,6 +3177,8 @@ def plot(
         position = {v: v for v in x_values}
     else:
         position = {v: i for i, v in enumerate(x_values)}
+    if nines or not numeric_x:
+        args = place_x_limits(args, x_values, nines)
 
     bar_width = 0.8 / len(series_values)
     proxies = []  # legend handles for bars colored by x values and boxes
@@ -3061,7 +3300,29 @@ def plot(
             [display_name(v, x_names) for v in x_values],
             None,
         )
-    xticks.apply(ax, list(range(len(xticks.positions))))  # also replaces minor ticks of log axes
+    if args.xticks is not None:
+
+        def place(
+            value: float,
+        ) -> tuple[float, str]:
+            if nines:
+                if not 0 <= value < 1:
+                    raise ValueError(f"--xticks requires percentiles in [0, 1): {value:g}")
+                return -math.log10(1 - value), format_percent(value)
+            if logx is not None and value <= 0:
+                raise ValueError(f"--xticks must be positive for a log-scale axis: {value:g}")
+            return value, display_name(value, x_names)
+
+        keys = [format_value(v) for v in x_values]
+        xticks = xticks.choose(args.xticks, keys, place if nines or numeric_x else None)
+        chosen = [(xticks.positions[i], xticks.texts[i]) for i in xticks.labeled or []]
+        check_tick_range("x", *zip(*chosen, strict=True), args)
+    if args.xmin is not None or args.xmax is not None:
+        xticks = xticks.within(args.xmin, args.xmax)
+    labeled = xticks.labeled
+    if labeled is None:
+        labeled = list(range(len(xticks.positions)))
+    xticks.apply(ax, labeled)  # also replaces minor ticks of log axes
     if args.kind in ("bar", "box") and args.xmin is None and args.xmax is None:
         ax.set_xlim(-0.5, len(x_values) - 0.5)
     vlines, hlines = lines
@@ -3074,6 +3335,8 @@ def plot(
     elif not numeric_x:
         vlines = [categorical_position(v, x_values, position) for v in vlines]
     draw_reference_lines(ax, vlines, hlines, args.kind)
+    if args.yticks is not None:
+        put_ticks(ax, "y", args.yticks, args)
     if args.ymax is not None:
         label_clipped_bars(ax, all_bars)
     raise_lines(ax)
@@ -3127,6 +3390,7 @@ def plot_parametric(
         for col in cols:
             data[col] = data[col] / factor
 
+    warn_same_styles(series_values, style_ids, series_labels, args)
     along_names = value_names(labels, args.along)
     lines_xy, annotations = [], []
     for s, k in zip(series_values, style_ids, strict=True):
@@ -3168,6 +3432,9 @@ def plot_parametric(
         ax.margins(ANNOTATION_MARGIN)
     set_limits(ax, args, log_base(args.logx, 10), log_base(args.logy, 10), zero_x=True)
     draw_reference_lines(ax, *lines, args.kind)
+    for name, ticks in (("x", args.xticks), ("y", args.yticks)):
+        if ticks is not None:
+            put_ticks(ax, name, ticks, args)
     raise_lines(ax)
     fill_log_ticks(ax, "x", args)
     fill_log_ticks(ax, "y", args)
@@ -3663,8 +3930,8 @@ def build_parser(
         help=f"with -x {TIME}, remove intervals after the first worker finished (i.e., with "
         "lower contention)",
     )
-    parser.add_argument("--xmin", type=float, help="the minimum of the x-axis")
-    parser.add_argument("--xmax", type=float, help="the maximum of the x-axis")
+    parser.add_argument("--xmin", type=float, help="the minimum of the x-axis in values of -x")
+    parser.add_argument("--xmax", type=float, help="the maximum of the x-axis in values of -x")
     parser.add_argument("--ymin", type=float, help="the minimum of the y-axis")
     parser.add_argument("--ymax", type=float, help="the maximum of the y-axis")
     parser.add_argument("--xunit", help="a unit of the x-axis with --along (e.g., Mops/s)")
@@ -3720,6 +3987,22 @@ def build_parser(
         help="label x ticks every K values (default: thinned out only if their labels overlap)",
     )
     parser.add_argument(
+        "--xticks",
+        nargs="+",
+        action="extend",
+        metavar="X",
+        help="label x ticks only at given values of -x (e.g., 1 8 56), or numbers in the unit of "
+        "the x-axis with --along",
+    )
+    parser.add_argument(
+        "--yticks",
+        nargs="+",
+        action="extend",
+        type=parse_tick,
+        metavar="Y",
+        help="label y ticks only at given numbers in the unit of the y-axis (e.g., 0 50 100)",
+    )
+    parser.add_argument(
         "--abbreviate",
         action="store_true",
         help="always abbreviate axis labels by abbreviations in --labels (default: only if they "
@@ -3730,9 +4013,10 @@ def build_parser(
         type=Path,
         help="a YAML file of display names: {series: {VALUE: NAME, GROUP: {VALUE: NAME}}, "
         "axis: {COLUMN|x|y: NAME}, values: {COLUMN: {VALUE: NAME}}, "
-        "abbreviations: {WORD: ABBREVIATION}, styles: {first: VALUE}}, "
+        "abbreviations: {WORD: ABBREVIATION}, "
+        "styles: {first: VALUE, series: {VALUE: {color|marker|line|hatch: STYLE}}}}, "
         "where series in a group share a style (see --ablation) and styles start from the first "
-        "entry",
+        "entry unless given in styles",
     )
     parser.add_argument(
         "--ablation",
@@ -3794,6 +4078,13 @@ def parse_args(
             parser.error("--xtick-stride must be positive")
         if args.along is not None:
             parser.error("--xtick-stride cannot be used with --along")
+        if args.xticks is not None:
+            parser.error("--xtick-stride cannot be used with --xticks")
+    if args.xticks is not None and args.along is not None:
+        try:
+            args.xticks = [parse_tick(t) for t in args.xticks]
+        except argparse.ArgumentTypeError as e:
+            parser.error(f"--xticks with --along: {e}")
     if args.series.lower() == "none":
         args.series = None
     if args.x == PERCENTILE and not any(
@@ -3944,7 +4235,8 @@ def load_labels(
 
     Groups of series in `series` are flattened, and positions of series are added as
     `SERIES_POSITIONS` (see `series_positions`), which start from the group of a series given by
-    `first` in `styles` if any.
+    `first` in `styles` if any. Styles given by `series` in `styles` are added as
+    `SERIES_OVERRIDES` (see `series_overrides`).
     """
     labels = {}
     if path is not None:
@@ -3952,15 +4244,23 @@ def load_labels(
         if not isinstance(labels, dict) or not all(isinstance(v, dict) for v in labels.values()):
             raise ValueError(f"{path}: mappings of 'series' and 'axis' are required")
     styles = labels.get("styles", {})
-    if unknown := [k for k in styles if k != "first"]:
+    if unknown := [k for k in styles if k not in ("first", "series")]:
         raise ValueError(f"{path}: unknown keys in 'styles': {', '.join(map(str, unknown))}")
     for col, names in labels.get("values", {}).items():
         if not isinstance(names, dict) or any(isinstance(v, dict) for v in names.values()):
             raise ValueError(f"{path}: 'values' requires a mapping of names for column '{col}'")
-    names, positions = series_positions(labels.get("series", {}), styles.get("first"), path)
+    series = labels.get("series", {})
+    names, positions = series_positions(series, styles.get("first"), path)
+    overrides = series_overrides(styles.get("series", {}), series, path)
     axis = {**DEFAULT_AXIS_LABELS, **profile.axis_labels, **labels.get("axis", {})}
     names = {**profile.op_labels, **names}  # operations can also be series
-    return {**labels, "series": names, SERIES_POSITIONS: positions, "axis": axis}
+    return {
+        **labels,
+        "series": names,
+        SERIES_POSITIONS: positions,
+        SERIES_OVERRIDES: overrides,
+        "axis": axis,
+    }
 
 
 def series_positions(
@@ -3998,6 +4298,108 @@ def series_positions(
         raise ValueError(f"{path}: 'first' in 'styles' is not in 'series': {first}")
     g0 = headings[start] if start in headings else positions[start][0]
     return names, {k: (to_head(g, g0), m) for k, (g, m) in positions.items()}
+
+
+def series_overrides(
+    styles: Any,
+    series: dict[Any, Any],
+    path: Path | None,
+) -> dict[str, StyleOverrides]:
+    """Return styles of series given by `series` in `styles` of a label file.
+
+    Styles given to a heading of a group are those of all the series in the group, which can be
+    replaced by styles given to each series.
+    """
+    if not isinstance(styles, dict):
+        raise ValueError(f"{path}: 'series' in 'styles' requires a mapping of series")
+    given = {format_value(k): parse_style(k, v, path) for k, v in styles.items()}
+    overrides, known = {}, set()
+    for key, value in series.items():
+        is_group = isinstance(value, dict)
+        shared = given.get(format_value(key), {}) if is_group else {}
+        known.add(format_value(key))
+        for k in value if is_group else [key]:
+            known.add(format_value(k))
+            overrides[format_value(k)] = StyleOverrides(
+                **{**shared, **given.get(format_value(k), {})}
+            )
+    if unknown := [str(k) for k in styles if format_value(k) not in known]:
+        raise ValueError(f"{path}: styles are given to those not in 'series': {', '.join(unknown)}")
+    return overrides
+
+
+def parse_style(
+    name: Any,
+    style: Any,
+    path: Path | None,
+) -> dict[str, Any]:
+    """Validate a style given to a series and convert it into values for matplotlib."""
+    parsers = {
+        "color": parse_color,
+        "marker": parse_marker,
+        "line": parse_line,
+        "hatch": parse_hatch,
+    }
+    if not isinstance(style, dict):
+        raise ValueError(
+            f"{path}: the style of '{name}' requires a mapping of {', '.join(parsers)}"
+        )
+    if unknown := [str(k) for k in style if k not in parsers]:
+        raise ValueError(f"{path}: unknown keys in the style of '{name}': {', '.join(unknown)}")
+    parsed = {}
+    for key, value in style.items():
+        try:
+            parsed[key] = parsers[key](value)
+        except (TypeError, ValueError) as e:
+            raise ValueError(
+                f"{path}: invalid {key} in the style of '{name}': {value!r} (quote symbols in YAML)"
+            ) from e
+    return parsed
+
+
+def parse_color(
+    value: Any,
+) -> str:
+    """Convert an opaque color (e.g., `#0072B2` and `tab:blue`) into a hexadecimal one."""
+    if not isinstance(value, str) or mcolors.to_rgba(value)[3] != 1:
+        raise ValueError("an opaque color is required")
+    return mcolors.to_hex(value)
+
+
+def parse_marker(
+    value: Any,
+) -> Any:
+    """Validate a marker of matplotlib (e.g., `o` and `[4, 1, 0]`)."""
+    if isinstance(value, list):
+        value = tuple(value)
+    if not isinstance(value, (str, tuple)) or value in ("", " ", "none", "None"):
+        raise ValueError("a marker is required")
+    MarkerStyle(value)  # raises an error for unknown markers
+    return value
+
+
+def parse_line(
+    value: Any,
+) -> Any:
+    """Validate a line style (e.g., `--`, `dashed`, and `[0, [4, 1.5]]`)."""
+    if isinstance(value, list):
+        offset, lengths = value
+        if not lengths or len(lengths) % 2 or any(x < 0 for x in lengths) or sum(lengths) <= 0:
+            raise ValueError("pairs of lengths of dashes and gaps are required")
+        return float(offset), tuple(float(x) for x in lengths)
+    line = LINESTYLE_NAMES.get(value, value)
+    if line not in LINESTYLES:
+        raise ValueError("a line style is required")
+    return line
+
+
+def parse_hatch(
+    value: Any,
+) -> str:
+    """Validate a hatch of matplotlib (e.g., `//`), where an empty text means no hatches."""
+    if not isinstance(value, str) or set(value) - set(HATCH_CHARACTERS):
+        raise ValueError("a hatch is required")
+    return value
 
 
 def to_head(

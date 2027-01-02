@@ -116,7 +116,7 @@ if __name__ == "__main__":
 
 The following examples assume that columns `impl`, `thread`, and `skew` are prepended to results and named by a profile (or `--columns`).
 
-Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. A legend of another column (e.g., `--series page_size --where impl=b-tree`) is titled by its axis label, which `--legend-title` overrides (`''` for none). Repeated results are averaged (see `--agg`).
+Specify a metric (`-y`), an x-axis (`-x`), and conditions (`--where`) for the other columns. Each value of `--series` (default: `impl`) is drawn as a line, bar, or box. A legend of another column (e.g., `--series page_size --where impl=b_tree`) is titled by its axis label, which `--legend-title` overrides (`''` for none). Repeated results are averaged (see `--agg`).
 
 ```bash
 # throughput over the number of threads
@@ -136,11 +136,11 @@ Metrics for `-y`:
 
 Figures are output as SVG files by default; use `--format pdf` for PDF files. The extension of the format is appended to `-o` unless it already has one (e.g., `-o throughput` gives `throughput.svg`), and an output path with the extension of another format is reported as an error.
 
-If some columns other than `-x` and `--series` still have multiple values, the command reports them; fix them by `--where` (e.g., `--where impl=b-tree,yakushima thread=8`).
+If some columns other than `-x` and `--series` still have multiple values, the command reports them; fix them by `--where` (e.g., `--where impl=b_tree,bw_tree thread=8`).
 
 Conditions have the following operators, and rows must satisfy all the conditions. Quote conditions with `!`, `<`, `>`, or `$` in shells.
 
-- `COL=VAL[,VAL...]` selects rows having any of the values (e.g., `impl=b-tree,yakushima`).
+- `COL=VAL[,VAL...]` selects rows having any of the values (e.g., `impl=b_tree,bw_tree`).
 - `COL!=VAL[,VAL...]` excludes rows having any of the values (e.g., `'op!=Total'`).
 - `COL<VAL`, `COL<=VAL`, `COL>VAL`, and `COL>=VAL` compare values of a numeric column with a value (e.g., `'thread>=8'`).
 
@@ -152,7 +152,7 @@ Values of conditions can also be the following, which do not depend on machines 
 
 Empty cells of `--series` and `--along` are also drawn as a value of the column, which is the last one and named `none` by default (`--labels` renames series, e.g., `"": No fallback`). Those of `-x` have no positions on the axis, so they are not drawn and a note is output to the standard error; use `--series-hline` to draw them as horizontal lines (see [Relative Values and Reference Lines](#relative-values-and-reference-lines)).
 
-Values of `-x` and `--along` are in ascending order if they are numbers. Texts and operations are in the order listed by `COL=VAL[,VAL...]` in `--where` (e.g., `dataset=uniform,imdb`), and texts not listed follow in ascending order, where numbers precede the others (e.g., `4`, `16`, and `max`). The order of `--series` is fixed by `--labels` (see [Display Names](#display-names)).
+Values of `-x` and `--along` are in ascending order if they are numbers. Texts and operations are in the order listed by `COL=VAL[,VAL...]` in `--where` (e.g., `dataset=uniform,normal`), and texts not listed follow in ascending order, where numbers precede the others (e.g., `4`, `16`, and `max`). The order of `--series` is fixed by `--labels` (see [Display Names](#display-names)).
 
 ### Throughput
 
@@ -224,7 +224,7 @@ cpp-benchmark-plot results.csv -o throughput_time \
 # throughput of each operation over time
 cpp-benchmark-plot results.csv -o throughput_time_op \
   -y throughput -x time --series op \
-  --where impl=b-tree thread=8 skew=1.0
+  --where impl=b_tree thread=8 skew=1.0
 ```
 
 - Timelines support only line plots, and markers are thinned out so that each line has at most 6 markers (`MAX_TIMELINE_MARKERS`), shifted among series so as not to overlap.
@@ -257,7 +257,7 @@ Results of each phase (output if `OPIter` has `GetPhase`) are plotted by `-x pha
 # throughput of each operation in each phase
 cpp-benchmark-plot results.csv -o throughput_phase \
   -y throughput -x phase --series op --kind bar \
-  --where impl=b-tree thread=8 skew=1.0
+  --where impl=b_tree thread=8 skew=1.0
 ```
 
 ### Metrics on Both Axes
@@ -327,7 +327,7 @@ cpp-benchmark-plot results.csv -o memory_percent \
 
 - The heights of bars and error bars are those of `-y`, and also relative to baselines with `--normalize`. The sum of the operations must not exceed the metric of `-y`, so `--agg` other than `mean` may result in errors for repeated results.
 - All the segments have the hatch of each series, so that series are distinguished even in grayscale printing. The first operation is drawn in the same style as bars without `--stack`, and the others are filled with lighter colors, which are fixed by their positions in `--stack` to be consistent among figures. The rest is white, and has no hatches in series whose bars are also white (e.g., some variants of `--ablation`). Legends show the segments in gray after the series.
-- With `--series none`, segments have different colors and hatches instead, unless `-x` is the default column of `--series` (e.g., `-x impl`), whose values have their own styles as series. Shades of four or more segments are hard to distinguish, so split figures by series (e.g., `--series none --where impl=b-tree`) to show many operations.
+- With `--series none`, segments have different colors and hatches instead, unless `-x` is the default column of `--series` (e.g., `-x impl`), whose values have their own styles as series. Shades of four or more segments are hard to distinguish, so split figures by series (e.g., `--series none --where impl=b_tree`) to show many operations.
 - `--stack-percent` draws segments as percentages of the metric of `-y`. Tables still have its values, and percentages of the segments are in Markdown files. It does not support `--error-bar`, `--normalize`, and `--yunit`.
 - `--stack` does not support latency (which is not additive), log-scale y-axes, and `op` as `-x` or `--series`.
 
@@ -447,14 +447,25 @@ Related series can be grouped under a heading in `series` (e.g., variants of an 
 
 Styles start from the first entry in this file by default. `first` in `styles` makes the group of another series (or a group given by its heading) have the first style (i.e., blue with circles) without changing the order of series in legends and drawing (later series are drawn over earlier ones), e.g., to emphasize a proposed method drawn last. The other groups keep their order from the head (e.g., the first group other than that of `first` has the second style).
 
+`series` in `styles` gives styles to individual series (or all the series in a group by its heading, where styles given to each series precede those of the heading). Only the given items are replaced, and the others (including filling of markers and bars) are still chosen by the order of series. Series must be listed in `series` of this file, and names of colors and symbols are those of matplotlib. Quote symbols, because some of them have other meanings in YAML (e.g., `#`).
+
+| Item | Used in | Values |
+| :-- | :-- | :-- |
+| `color` | all figures | an opaque [color](https://matplotlib.org/stable/users/explain/colors/colors.html) (e.g., `"#D55E00"` and `tab:blue`) |
+| `marker` | line plots | a [marker](https://matplotlib.org/stable/api/markers_api.html) (e.g., `"s"` and `[4, 1, 0]`) |
+| `line` | line plots | `"-"`, `"--"`, `"-."`, `":"`, their names (e.g., `dashed`), or a pattern (e.g., `[0, [4, 1.5]]`, an offset and lengths of dashes and gaps relative to the line width) |
+| `hatch` | bars and boxes | a [hatch](https://matplotlib.org/stable/gallery/shapes_and_collections/hatch_style_reference.html) (e.g., `"//"`, denser with more characters), or `""` for no hatches |
+
+Given styles do not change those of the other series, so a series can have the same style as another one. A warning is output if such series are drawn in the same figure.
+
 ```yaml
 series:
-  b-tree: B$^+$-tree
-  masstree-beta: Masstree
-  yakushima: Yakushima
-  masstree-x:  # a group of variants (the heading is not drawn), where the last one is emphasized
-    masstree-x-opt: Masstree (X, Opt.)
-    masstree-x-omcs: Masstree (X, OMCS)
+  b_tree: B$^+$-tree
+  skip_list: Skip list
+  hash_table: Hash table
+  bw_tree:  # a group of variants (the heading is not drawn), where the last one is emphasized
+    bw_tree_base: Bw-tree (Base)
+    bw_tree_opt: Bw-tree (Opt.)
 axis:
   thread: Number of threads
   x: Read throughput  # the x-axis label of a metric with `--along` (without units)
@@ -465,7 +476,9 @@ abbreviations:  # words replaced in axis labels longer than the axes
   latency: lat.
   throughput: thr.
 styles:
-  first: masstree-x-omcs  # a series whose group has the first style (default: the first entry)
+  first: bw_tree_opt  # a series whose group has the first style (default: the first entry)
+  series:  # styles of individual series (only the given items are replaced)
+    hash_table: {color: "#E69F00", marker: "v", line: ":", hatch: ".."}
 ```
 
 Abbreviations replace words in axis labels case-insensitively (capitalized as the words, e.g., `Latency` to `Lat.`) only if the labels are longer than the axes, and a note is output to the standard error. To keep labels consistent among figures, `--abbreviate` always uses them (e.g., `abbreviate: true` at the top level of a config file). If a label is still longer than the axes, it is wrapped onto two lines at the space making it the shortest (spaces in brackets and parentheses, such as units, are kept), and a note is output only for PDF figures (fix it by `--xlabel` or `--ylabel`), because labels are often wrapped in SVG figures with large fonts. A warning is output if a label is still longer than the axes after that. Labels of the y-axis can also use the space beside tick labels of the x-axis: those longer than the axes are aligned with the top of the axes and extended to the bottom of the tick labels, and only those longer than that are abbreviated and wrapped.
@@ -490,6 +503,11 @@ Abbreviations replace words in axis labels case-insensitively (capitalized as th
 - PDF figures are cropped to their contents, so their sizes vary by labels and legends outside axes.
 - SVG figures have no legends by default (`--legend none`) to share a legend output by `--legend-only` (which ignores `--legend`) among figures; `--legend top` puts a legend in the figure, and `--legend-ncol` wraps it if it is wider than the figure. PDF figures have legends above axes by default (`--legend top`).
 - Ticks are put at all x values (or percentiles), and those of numbers are thinned out if their labels overlap: the labels remain every two or more values (e.g., `0, 0.5, 1` among skew parameters in steps of 0.25, `5, 10, 15` for timelines in steps of 0.1 seconds, and `1, 4, 16` for the number of threads on a log2-scale x-axis), and the others become unlabeled minor ticks. A note is output to the standard error, and `--xtick-stride` fixes the stride to keep ticks consistent among figures. Labels of other values (e.g., names of implementations) are not thinned out, and a warning is output if they overlap.
+- `--xmin` and `--xmax` limit the x-axis to a range of values of `-x` (e.g., `--xmax 0.99` for percentiles up to P99), or numbers in the unit of the axis with `--along`. They only hide results out of the range, so the y-axis is still scaled for all the results; use `--where` to exclude them (e.g., `--where 'thread<=8'`).
+- `--xticks` and `--yticks` label ticks only at given values instead (e.g., `--xticks 1 28 56 --yticks 0 50 100`, or `xticks: [1, 28, 56]` in config files).
+  - `--xticks` takes values of `-x` as written in results (e.g., `0.99` for P99, and names before being renamed by `--labels`), and the other x values become unlabeled minor ticks. Numbers other than x values can also be given for line plots without `--categorical-x`.
+  - `--yticks`, and `--xticks` with `--along`, take numbers in the unit of the axis. Units of metrics are chosen automatically, so fix them by `--yunit` and `--xunit` (e.g., `--yticks 0 50 100 --yunit Mops/s`).
+  - Axes are extended to have all the given values. Values out of limits given by `--xmin`, `--xmax`, `--ymin`, and `--ymax` result in an error.
 - Linear y-axes have unlabeled minor ticks, and their tops are extended to the next labeled ticks if the last ones are far from the tops (at least a half of the interval of ticks). `--ymax` fixes the top.
 - Units of the y-axis are chosen automatically (e.g., Mops/s, µs); fix them by `--yunit` (and `--xunit` for metrics on the x-axis with `--along`).
 - Bars exceeding `--ymax` are clipped with their values written at the top of the axes, so that a much faster implementation does not squash the others.
